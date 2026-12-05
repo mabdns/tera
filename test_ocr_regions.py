@@ -609,6 +609,46 @@ class NumberRegionTests(unittest.TestCase):
         self.assertEqual(detail["previousReading"], "Q025/025/1/2019")
         self.assertIn("verify_numeric_month_against_roman_numeral", detail["warnings"])
 
+    def test_ignores_form_punctuation_at_edges_of_two_matching_readings(self):
+        self.rows[1][0]["text"] = ":Q025/025/1/2019"
+        rapid = Mock(return_value=([
+            ("001025/025/1/2019", .95),
+            (".0025/025/1/2019", .94),
+            ("：0025/025/1/2019...", .91),
+        ], .01))
+        with patch.object(regions, "line_crop", return_value=self.crop), \
+                patch.object(regions, "recognize_regions") as tesseract:
+            value, detail = regions.number_region_candidate(
+                self.image, self.rows, self.extract, rapid_recognizer=rapid
+            )
+        tesseract.assert_not_called()
+        self.assertEqual(value, "0025/025/1/2019")
+        self.assertEqual(detail["previousReading"], ":Q025/025/1/2019")
+        self.assertIn("verify_numeric_month_against_roman_numeral", detail["warnings"])
+
+    def test_windows_number_reread_can_corroborate_a_strong_result(self):
+        self.rows[1][0]["text"] = "Q014/014/1/2016"
+        predictions = [("0014/014/1/2016", .9251), (".0014/014/1/2016", .8755), (".014/014/1/2016", .8964)]
+        rapid = Mock(return_value=(predictions, .01))
+        with patch.object(regions, "line_crop", return_value=self.crop), \
+                patch.object(regions, "recognize_regions", return_value=[]) as tesseract:
+            value, detail = regions.number_region_candidate(
+                self.image, self.rows, self.extract, rapid_recognizer=rapid
+            )
+            self.assertEqual(value, "0014/014/1/2016")
+            self.assertIn("verify_numeric_month_against_roman_numeral", detail["warnings"])
+            tesseract.assert_not_called()
+            for altered in (
+                [("0014/014/1/2016", .87), *predictions[1:]],
+                [predictions[0], (".0014/014/I/2016", .8755), ("0014/014/1/2016", .91)],
+            ):
+                rapid.return_value = altered, .01
+                value, detail = regions.number_region_candidate(
+                    self.image, self.rows, self.extract, rapid_recognizer=rapid
+                )
+                self.assertEqual(value, "")
+                self.assertIn("number_retry_inconclusive", detail["warnings"])
+
     def test_lost_separator_can_trigger_a_reread_from_the_scan(self):
         self.rows[1][0]["text"] = "0025/025/112019"
         incomplete = [dict(reading, text="0025/025/112019") for reading in self.readings]
@@ -627,7 +667,7 @@ class NumberRegionTests(unittest.TestCase):
         self.assertEqual(len(detail["regionReadings"]), 4)
 
     def test_does_not_change_other_groups_or_insert_missing_slashes(self):
-        for text in ("0025/925/1/2019", "0025/025/1/2018", "0035/025/1/2019", "0025/025/112019"):
+        for text in ("0025/925/1/2019", "0025/025/1/2018", "0035/025/1/2019", "0025/025/112019", "0025/0.25/1/2019"):
             with self.subTest(text=text):
                 value, detail = self.read([dict(reading, text=text) for reading in self.readings])
                 self.assertEqual(value, "")
