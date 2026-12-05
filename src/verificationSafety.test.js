@@ -885,3 +885,23 @@ for (const change of ['PDF detached', 'different PDF attached', 'wrong PDF snaps
     assert.equal(h.api.isApproved(record), false);
   });
 }
+
+test('unresolved OCR akta numbers stay in review even when the candidate matches Excel', () => {
+  const h = setupMain();
+  const values = { ...fields, noAkta: '0014/014/1/2016' };
+  const record = makeRecord(makeDoc(), {
+    book: { ...values },
+    entry: { ...values },
+    bookSources: { noAkta: 'ocr' },
+    extraction: { fieldDetails: { noAkta: {
+      warnings: ['verify_numeric_month_against_roman_numeral'], previousReading: 'Q014/014/1/2016',
+    } } },
+  });
+  h.select(record);
+  assert.equal(h.api.evaluateVerification(record).evaluations[0].status, 'review');
+  assert.equal(h.api.approveRecord(record), false);
+  h.api.renderProofreadingDetail();
+  assert.match(h.element('proofread-content').innerHTML, /Bacaan awal OCR <strong>Q014\/014\/1\/2016<\/strong>/);
+  h.api.recordManualChange(record, 'book', 'noAkta', values.noAkta);
+  assert.equal(h.api.evaluateVerification(record).isClean, true);
+});

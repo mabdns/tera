@@ -9,7 +9,7 @@ const MAX_REGIONS = 8;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_BASE64_LENGTH = 4 * Math.ceil(MAX_IMAGE_BYTES / 3);
 const MAX_INPUT_BYTES = MAX_REGIONS * (MAX_BASE64_LENGTH + 1024) + 1024;
-const kinds = new Set(['name', 'day', 'month', 'year', 'number']);
+const kinds = new Set(['name', 'day', 'month', 'year', 'number', 'number-raw-line']);
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
 function validateRegions(regions) {
@@ -75,12 +75,13 @@ export async function recognizeRegions(regions, {
     });
     const results = [];
     for (const region of validated) {
+      const numberRegion = region.kind === 'number' || region.kind === 'number-raw-line';
       await worker.setParameters({
-        tessedit_pageseg_mode: '7',
+        tessedit_pageseg_mode: region.kind === 'number-raw-line' ? '13' : numberRegion ? '8' : '7',
         preserve_interword_spaces: '1',
         user_defined_dpi: '216',
         // Always reset: a previous numeric region must not constrain a name.
-        tessedit_char_whitelist: ['day', 'year'].includes(region.kind) ? '0123456789' : '',
+        tessedit_char_whitelist: numberRegion ? '0123456789/IVX' : ['day', 'year'].includes(region.kind) ? '0123456789' : '',
       });
       const { data } = await worker.recognize(region.image);
       results.push({

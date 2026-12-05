@@ -174,44 +174,97 @@ def recognize_regions(regions):
     return json.loads(completed.stdout)["results"]
 
 
+NUMBER_CANDIDATE = re.compile(
+    r"(?P<serial>[0-9QO]{1,4})/(?P<register>\d{1,4})/(?P<month>[IVX1]+|[0-9]{1,2})/(?P<year>(?:19|20)\d{2})",
+    re.I,
+)
+ROMAN_MONTHS = {"I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"}
+
+
 def number_region_candidate(image, rows, extract_number):
-    """Reread a detected four-part number; never repair glyphs by substitution."""
-    boxes = [b for row in rows for b in row]
-    labels = [b for b in boxes if re.search(r"nomor\s*akta", b.get("text", ""), re.I)]
-    if not labels:
-        return None
-    candidates = [b for b in boxes if re.fullmatch(
-        r"[\s.]*[0-9QO]{1,4}/\d{1,4}/[I1VX]+/(?:19|20)\d{2}[\s.]*", b.get("text", ""), re.I)
-        and any(b['cx'] > label['cx'] and abs(b['cy'] - label['cy']) <=
-                1.5 * max(b['h'], label['h']) for label in labels)]
+    """Reread the detected value beside the printed Nomor Akta label."""
+    boxes = [box for row in rows for box in row]
+    labels = [box for box in boxes if re.search(r"nomor\s*akta", box.get("text", ""), re.I)]
+    candidates = [box for box in boxes if NUMBER_CANDIDATE.fullmatch(box.get("text", "").strip(" ."))
+                  and any(box["cx"] > label["cx"] and abs(box["cy"] - label["cy"]) <=
+                          1.5 * max(box["h"], label["h"]) for label in labels)]
     if len(candidates) != 1:
         return None
+
     target = candidates[0]
     crop = line_crop(image, [target["quad"]])
     if crop is None:
         return None
-    regions = []
+
     cleaned = clean_form_dots(crop)
-    for index, variant in enumerate((crop, cleaned, cv2.resize(cleaned, None, fx=1.5, fy=1.5))):
-        ok, png = cv2.imencode('.png', variant)
-        if ok:
-            regions.append({"id": f"number_{index}", "kind": "number", "image":
-                            "data:image/png;base64," + base64.b64encode(png).decode('ascii')})
-    readings = recognize_regions(regions)
-    requested = {r['id'] for r in regions}
-    values = {r.get('id'): extract_number([r.get('text', '')]) for r in readings
-              if r.get('id') in requested and isinstance(r.get('text'), str)}
-    values = {key: value for key, value in values.items() if value}
-    if len(values) < 2 or len(set(values.values())) != 1:
-        return None
-    value = next(iter(values.values()))
-    warnings = ["verify_number_against_scan"]
-    if re.search(r'/\d{1,2}/(?:19|20)\d{2}$', value):
-        warnings.append('verify_numeric_month_against_roman_numeral')
-    return value, {"rawText": value, "status": "review", "page": 1,
-                   "source": "local-number-region", "warnings": warnings,
-                   "previousReading": target.get('text'), "regionReadings": readings,
-                   "boxes": [target['quad'].tolist()], "coordinateSpace": "normalized_page_pixels"}
+    opened = [255 - cv2.morphologyEx(
+        255 - cleaned, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+    ) for size in (2, 3)]
+    thickened = cv2.erode(cleaned, np.ones((2, 2), np.uint8))
+    raster_ids = {}
+    regions = []
+    for index, variant in enumerate((cleaned, *opened, thickened)):
+        ok, png = cv2.imencode(".png", variant)
+        if not ok:
+            continue
+        encoded = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+        for kind in ("number", "number-raw-line"):
+            region_id = f"{kind}_{index}"
+            raster_ids[region_id] = png.tobytes()
+            regions.append({"id": region_id, "kind": kind, "image": encoded})
+
+    original = NUMBER_CANDIDATE.fullmatch(target["text"].strip(" ."))
+    evidence = {
+        "rawText": target["text"], "status": "review", "page": 1,
+        "source": "local-number-region", "previousReading": target["text"],
+        "boxes": [target["quad"].tolist()], "coordinateSpace": "normalized_page_pixels",
+        "regionReadings": [],
+    }
+    try:
+        readings = recognize_regions(regions)
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+        evidence["warnings"] = ["number_retry_unavailable"]
+        evidence["retryError"] = str(error)
+        return "", evidence
+
+    supported = {}
+    seen = set()
+    for reading in readings:
+        region_id = reading.get("id")
+        if region_id not in raster_ids or region_id in seen:
+            continue
+        seen.add(region_id)
+        evidence["regionReadings"].append(reading)
+        raw = reading.get("text", "")
+        if not isinstance(raw, str) or reading.get("confidence", 0) < 35:
+            continue
+        value = re.sub(r"\s+", "", raw).upper()
+        match = NUMBER_CANDIDATE.fullmatch(value)
+        if not match or not match["serial"].isdigit() or extract_number([value]) != value:
+            continue
+        month = match["month"]
+        if month not in ROMAN_MONTHS and month not in {str(n) for n in range(1, 13)}:
+            continue
+        # Rereading may resolve a glyph, but must retain the independently read
+        # register and year, and all legible digits in the first group.
+        if match["register"] != original["register"] or match["year"] != original["year"]:
+            continue
+        if len(match["serial"]) != len(original["serial"]) or any(
+            before.isdigit() and before != after for before, after in zip(original["serial"], match["serial"])
+        ):
+            continue
+        supported.setdefault(value, set()).add(raster_ids[region_id])
+
+    if len(supported) != 1 or len(next(iter(supported.values()))) < 2:
+        evidence["warnings"] = ["number_retry_inconclusive"]
+        return "", evidence
+
+    value = next(iter(supported))
+    evidence["rawText"] = value
+    evidence["warnings"] = ["verify_number_against_scan"]
+    if re.search(r"/\d{1,2}/(?:19|20)\d{2}$", value):
+        evidence["warnings"].append("verify_numeric_month_against_roman_numeral")
+    return value, evidence
 
 
 def refine_spouse_names(image, response, clean_name, valid_name):

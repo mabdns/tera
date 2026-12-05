@@ -561,23 +561,54 @@ class RecognizeRegionsWrapperTests(unittest.TestCase):
 
 
 class NumberRegionTests(unittest.TestCase):
-    def test_requires_label_and_two_distinct_raster_readings(self):
-        image = np.full((120, 500, 3), 255, np.uint8)
-        rows = [[box('Nomor Akta')], [box('Q025/025/1/2019', x=260, y=60)]]
-        extract = load_service_without_models().extract_no_akta
-        readings = [{'id': 'number_0', 'text': '0025/025/1/2019'},
-                    {'id': 'number_1', 'text': '0025/025/1/2019'}]
-        with patch.object(regions, 'recognize_regions', return_value=readings):
-            result = regions.number_region_candidate(image, rows, extract)
-        self.assertEqual(result[0], '0025/025/1/2019')
-        self.assertEqual(result[1]['status'], 'review')
-        for invalid in (readings[:1], [readings[0], dict(readings[1], text='0035/025/1/2019')],
-                        [readings[0], readings[0]]):
-            with patch.object(regions, 'recognize_regions', return_value=invalid):
-                self.assertIsNone(regions.number_region_candidate(image, rows, extract))
-        with patch.object(regions, 'recognize_regions') as recognize:
-            self.assertIsNone(regions.number_region_candidate(image, rows[1:], extract))
-            self.assertIsNone(regions.number_region_candidate(image, [[rows[0][0]], [box('Q025/025/1/2019', x=260, y=100)]], extract))
+    def setUp(self):
+        self.image = np.full((120, 500, 3), 255, np.uint8)
+        self.rows = [[box("Nomor Akta")], [box("Q025/025/1/2019", x=260, y=60)]]
+        self.extract = load_service_without_models().extract_no_akta
+        self.crop = np.full((80, 400, 3), 255, np.uint8)
+        cv2.putText(self.crop, "0025/025/I/2019", (8, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 0), 3)
+        self.readings = [
+            {"id": "number_0", "text": "0025/025/1/2019", "confidence": 65},
+            {"id": "number-raw-line_1", "text": "0025/025/1/2019", "confidence": 51},
+        ]
+
+    def read(self, readings):
+        with patch.object(regions, "line_crop", return_value=self.crop), \
+                patch.object(regions, "recognize_regions", return_value=readings):
+            return regions.number_region_candidate(self.image, self.rows, self.extract)
+
+    def test_requires_agreement_from_two_distinct_rasters(self):
+        value, detail = self.read(self.readings)
+        self.assertEqual(value, "0025/025/1/2019")
+        self.assertEqual(detail["status"], "review")
+        self.assertIn("verify_numeric_month_against_roman_numeral", detail["warnings"])
+        for readings in (
+            self.readings[:1],
+            [self.readings[0], dict(self.readings[1], id="number-raw-line_0")],
+            [self.readings[0], self.readings[0]],
+            [self.readings[0], dict(self.readings[1], confidence=10)],
+            [self.readings[0], dict(self.readings[1], text="1025/025/1/2019")],
+        ):
+            with self.subTest(readings=readings):
+                value, detail = self.read(readings)
+                self.assertEqual(value, "")
+                self.assertEqual(detail["warnings"], ["number_retry_inconclusive"])
+                self.assertEqual(detail["rawText"], "Q025/025/1/2019")
+
+    def test_does_not_change_other_groups_or_insert_missing_slashes(self):
+        for text in ("0025/925/1/2019", "0025/025/1/2018", "0035/025/1/2019", "0025/025/112019"):
+            with self.subTest(text=text):
+                value, detail = self.read([dict(reading, text=text) for reading in self.readings])
+                self.assertEqual(value, "")
+                self.assertEqual(detail["warnings"], ["number_retry_inconclusive"])
+
+    def test_requires_the_correct_printed_label_in_the_same_row(self):
+        with patch.object(regions, "recognize_regions") as recognize:
+            self.assertIsNone(regions.number_region_candidate(self.image, self.rows[1:], self.extract))
+            self.assertIsNone(regions.number_region_candidate(self.image, [[self.rows[0][0]],
+                [box("Q025/025/1/2019", x=260, y=100)]], self.extract))
+            wrong_label = [[box("Nomor Pemeriksaan")], self.rows[1]]
+            self.assertIsNone(regions.number_region_candidate(self.image, wrong_label, self.extract))
         recognize.assert_not_called()
 
 

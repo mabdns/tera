@@ -28,6 +28,8 @@ if errorlevel 1 goto incompatible
 if errorlevel 1 goto failed
 "%TERA_AI_PYTHON%" -c "from importlib.metadata import version; v=version('rapidocr-onnxruntime'); print('RapidOCR terpasang: '+v); raise SystemExit(0 if v=='1.4.4' else 1)"
 if errorlevel 1 goto failed
+"%TERA_AI_PYTHON%" "%~dp0install_ocr_models.py"
+if errorlevel 1 goto failed
 echo.
 echo Pembaruan selesai. Jalankan kembali jalankan_ai_lokal.bat.
 pause

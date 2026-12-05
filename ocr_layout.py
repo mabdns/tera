@@ -406,11 +406,14 @@ def extract_layout_document(images, engine, extract_number, extract_date,
                         break
                 if data["noAkta"]:
                     break
-            if not data["noAkta"] and refine_number:
+            if refine_number and not data["noAkta"]:
                 try:
                     candidate = refine_number(reader.image, rows, extract_number)
                     if candidate:
-                        data["noAkta"], details["noAkta"] = candidate
+                        value, evidence = candidate
+                        if value:
+                            data["noAkta"] = value
+                        details["noAkta"] = evidence
                 except Exception as error:
                     warnings.append(f"Pembacaan ulang nomor gagal: {error}")
         else:

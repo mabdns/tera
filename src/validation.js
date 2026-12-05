@@ -316,7 +316,7 @@ function ambiguousRomanMonth(left, right) {
     && a[2].toUpperCase() !== b[2].toUpperCase();
 }
 
-export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = true) {
+export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = true, numberReview = null) {
   const fields = [
     { key: 'noAkta', label: 'Nomor Akta Nikah', category: 'Identitas Akta' },
     { key: 'tglAkad', label: 'Tanggal Akad Nikah', category: 'Identitas Akta' },
@@ -340,7 +340,12 @@ export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = t
     let severity;
     let normalization = null;
 
-    if (!isSpreadsheetLoaded) {
+    if (field.key === 'noAkta' && numberReview) {
+      status = 'review';
+      message = numberReview;
+      severity = 'warning';
+      totalWarnings++;
+    } else if (!isSpreadsheetLoaded) {
       status = 'pending';
       message = 'Menunggu spreadsheet untuk perbandingan';
       severity = 'warning';

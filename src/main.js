@@ -275,7 +275,18 @@ function evaluateVerification(rec) {
     ? Object.fromEntries(verificationFields.map(key => [key,
       (failed ? rec.bookSources?.[key] === 'manual' : rec.bookSources?.[key]) ? rec.book?.[key] : '']))
     : rec.book;
-  return evaluateRecord(rec.pairingRequired ? {} : book, rec.entry, state.spreadsheetLoaded);
+  const warnings = rec.extraction?.fieldDetails?.noAkta?.warnings || [];
+  let numberReview = null;
+  if (!rec.pairingRequired && rec.bookSources?.noAkta !== 'manual') {
+    if (warnings.includes('verify_numeric_month_against_roman_numeral')) {
+      numberReview = 'Periksa angka 1 atau huruf Romawi I pada bagian bulan di scan.';
+    } else if (warnings.includes('number_retry_inconclusive') || warnings.includes('number_retry_unavailable')) {
+      numberReview = 'Periksa nomor pada scan. Bacaan OCR belum dapat dipastikan.';
+    } else if (warnings.includes('verify_number_against_scan')) {
+      numberReview = 'Periksa hasil baca ulang nomor pada scan.';
+    }
+  }
+  return evaluateRecord(rec.pairingRequired ? {} : book, rec.entry, state.spreadsheetLoaded, numberReview);
 }
 
 function isApproved(rec, result = evaluateVerification(rec)) {
@@ -1031,7 +1042,7 @@ function renderProofreadingTable() {
               </div>
               <div style="font-size: 0.74rem; color: var(--text-muted);">
                 ${selectedEv && !selectedEv.isClean
-                  ? `<span style="color: var(--danger-600); font-weight: 700;">⚠️ Terdapat ${selectedEv.totalErrors + selectedEv.totalWarnings} perbedaan antara scan fisik buku dan spreadsheet.</span>`
+                  ? `<span style="color: var(--danger-600); font-weight: 700;">⚠️ Terdapat ${selectedEv.totalErrors + selectedEv.totalWarnings} bidang perlu ditinjau.</span>`
                   : `<span style="color: var(--primary-600); font-weight: 600;">✓ Data buku scan dan spreadsheet telah sesuai 100%.</span>`}
               </div>
             </div>
@@ -1078,7 +1089,7 @@ function renderProofreadingTable() {
             const descEl = card.querySelector('div[style*="font-size: 0.74rem"]');
             if (descEl) {
               descEl.innerHTML = selectedEv && !selectedEv.isClean
-                ? `<span style="color: var(--danger-600); font-weight: 700;">⚠️ Terdapat ${selectedEv.totalErrors + selectedEv.totalWarnings} perbedaan antara scan fisik buku dan spreadsheet.</span>`
+                ? `<span style="color: var(--danger-600); font-weight: 700;">⚠️ Terdapat ${selectedEv.totalErrors + selectedEv.totalWarnings} bidang perlu ditinjau.</span>`
                 : `<span style="color: var(--primary-600); font-weight: 600;">✓ Data buku scan dan spreadsheet telah sesuai 100%.</span>`;
             }
           }
@@ -1233,13 +1244,15 @@ function renderProofreadingDetail() {
             return `<span class="diff-same">${escapeHTML(d.text)}</span>`;
           }).join('');
 
+          const numberEvidence = currentRec.extraction?.fieldDetails?.noAkta;
+          const rawNumber = f.key === 'noAkta' && f.status === 'review' ? numberEvidence?.previousReading || numberEvidence?.rawText : '';
           return `
             <div class="${rowClass}">
               <div class="f-title-col">
                 <span class="f-name">${f.label}</span>
                 <span class="similarity-badge ${f.similarity === 100 ? 'sim-100' : f.status === 'review' || f.similarity >= 75 ? 'sim-warning' : 'sim-danger'}">
                   ${!state.spreadsheetLoaded
-                    ? (f.bookValue ? '✓ Terbaca dari Scan' : '⏳ Belum Terdeteksi')
+                    ? (f.status === 'review' ? 'Perlu pemeriksaan' : f.bookValue ? '✓ Terbaca dari Scan' : '⏳ Belum Terdeteksi')
                     : (f.status === 'unread' ? 'Belum terbaca' : f.status === 'empty' ? 'Belum lengkap' : f.status === 'review' ? 'Perlu pemeriksaan' : f.status === 'match' ? (f.normalization ? '✓ Sesuai · Format gelar' : '✓ Sesuai') : `${f.similarity}% Mirip`)}
                 </span>
               </div>
@@ -1257,6 +1270,7 @@ function renderProofreadingDetail() {
                   value="${escapeHTML(f.bookValue)}"
                   placeholder="Data terbaca dari PDF / OCR..."
                 />
+                ${rawNumber ? `<div class="f-ocr-evidence">Bacaan awal OCR <strong>${escapeHTML(rawNumber)}</strong></div>` : ''}
               </div>
 
               <!-- Data Entry Spreadsheet -->
@@ -1276,7 +1290,7 @@ function renderProofreadingDetail() {
                   placeholder="${!state.spreadsheetLoaded ? 'Unggah file Excel untuk mencocokkan...' : 'Ketik nilai entry spreadsheet...'}"
                 />
                 ${state.spreadsheetLoaded && f.similarity < 100 ? `<div class="diff-preview-box">${diffHTML}</div>` : ''}
-                ${state.spreadsheetLoaded && f.message && (f.similarity < 100 || f.normalization) ? `<div style="font-size: 0.68rem; color: ${f.severity === 'danger' ? 'var(--danger-600)' : f.severity === 'success' ? 'var(--primary-700)' : 'var(--warning-600)'}; font-weight: 600;">${escapeHTML(f.message)}</div>` : ''}
+                ${(state.spreadsheetLoaded || f.status === 'review') && f.message && (f.similarity < 100 || f.normalization) ? `<div style="font-size: 0.68rem; color: ${f.severity === 'danger' ? 'var(--danger-600)' : f.severity === 'success' ? 'var(--primary-700)' : 'var(--warning-600)'}; font-weight: 600;">${escapeHTML(f.message)}</div>` : ''}
               </div>
 
               <!-- Action Sync Button -->

@@ -46,7 +46,7 @@ function cli(input, script = helper) {
 
 test('uses absolute local models, single-line OCR, and resets numeric whitelist for every region', async () => {
   const { calls, factory } = stub();
-  const kinds = ['day', 'name', 'year', 'month', 'number'];
+  const kinds = ['day', 'name', 'year', 'month', 'number', 'number-raw-line', 'name'];
   await recognizeRegions(kinds.map((kind, index) => region(`field${index}`, kind)), { createWorker: factory, checkModels });
   assert.equal(calls.factory.length, 1);
   const [languages, oem, options] = calls.factory[0];
@@ -59,9 +59,9 @@ test('uses absolute local models, single-line OCR, and resets numeric whitelist 
   assert.equal(options.logging, false);
   assert.equal(typeof options.logger, 'function');
   assert.equal(typeof options.errorHandler, 'function');
-  assert.deepEqual(calls.parameters.map(parameters => parameters.tessedit_char_whitelist), ['0123456789', '', '0123456789', '', '']);
+  assert.deepEqual(calls.parameters.map(parameters => parameters.tessedit_char_whitelist), ['0123456789', '', '0123456789', '', '0123456789/IVX', '0123456789/IVX', '']);
+  assert.deepEqual(calls.parameters.map(parameters => parameters.tessedit_pageseg_mode), ['7', '7', '7', '7', '8', '13', '7']);
   for (const parameters of calls.parameters) {
-    assert.equal(parameters.tessedit_pageseg_mode, '7');
     assert.equal(parameters.preserve_interword_spaces, '1');
     assert.equal(parameters.user_defined_dpi, '216');
   }
