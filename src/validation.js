@@ -316,7 +316,7 @@ function ambiguousRomanMonth(left, right) {
     && a[2].toUpperCase() !== b[2].toUpperCase();
 }
 
-export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = true, numberReview = null) {
+export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = true, { numberReview, bookSources } = {}) {
   const fields = [
     { key: 'noAkta', label: 'Nomor Akta Nikah', category: 'Identitas Akta' },
     { key: 'tglAkad', label: 'Tanggal Akad Nikah', category: 'Identitas Akta' },
@@ -394,6 +394,12 @@ export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = t
         severity = 'success';
         if (!normalization) diff = [{ type: 'same', text: entryVal }];
         matchesCount++;
+      } else if (isName && bookSources?.[field.key] === 'ocr' &&
+        bookVal.replace(/\s/g, '').toUpperCase() === entryVal.replace(/\s/g, '').toUpperCase()) {
+        status = 'review';
+        message = 'Periksa spasi nama pada scan. OCR dapat menggabungkan atau memisahkan kata.';
+        severity = 'warning';
+        totalWarnings++;
       } else if (isName && similarity >= 75) {
         status = 'typo';
         message = `Terdapat selisih / salah ketik (kemiripan ${similarity}%)`;

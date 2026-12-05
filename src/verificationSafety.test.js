@@ -881,7 +881,7 @@ for (const change of ['PDF detached', 'different PDF attached', 'wrong PDF snaps
     if (change === 'no approval') delete record.approval;
     if (change === 'nonmanual approval') record.approval.source = 'ocr';
     assert.equal(record.statusVerifikasi, 'Valid');
-    assert.equal(h.api.evaluateVerification(record).isClean, true);
+    assert.equal(h.api.evaluateVerification(record).isClean, change !== 'PDF detached');
     assert.equal(h.api.isApproved(record), false);
   });
 }

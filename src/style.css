@@ -2704,3 +2704,18 @@ body {
   color: var(--text-muted);
   overflow-wrap: anywhere;
 }
+
+.filter-pills {
+  flex-wrap: wrap;
+}
+
+.status-cell-badge.neutral,
+.val-entry-only {
+  color: var(--text-muted);
+}
+
+.scan-status-message {
+  padding: 2rem;
+  text-align: center;
+  color: var(--text-muted);
+}

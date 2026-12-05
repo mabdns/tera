@@ -94,7 +94,7 @@
     <section class="stats-banner" id="stats-banner">
       <div class="stat-card">
         <div class="stat-meta">
-          <div class="stat-label">Total Akta Diperiksa</div>
+          <div class="stat-label">Total Akta</div>
           <div class="stat-value" id="stat-total">0</div>
         </div>
         <div class="stat-icon blue">
@@ -124,7 +124,7 @@
 
       <div class="stat-card">
         <div class="stat-meta">
-          <div class="stat-label">Akurasi Rata-rata</div>
+          <div class="stat-label">Rata-rata Kesesuaian</div>
           <div class="stat-value" id="stat-accuracy">0%</div>
         </div>
         <div class="stat-icon warning">
@@ -141,6 +141,12 @@
         </button>
         <button class="filter-pill" data-filter="issues">
           Ada Selisih / Typo <span class="pill-count" id="count-issues">0</span>
+        </button>
+        <button class="filter-pill" data-filter="missing">
+          Belum ada scan <span class="pill-count" id="count-missing">0</span>
+        </button>
+        <button class="filter-pill" data-filter="review">
+          Perlu pemeriksaan <span class="pill-count" id="count-review">0</span>
         </button>
         <button class="filter-pill" data-filter="clean">
           Valid / Beres <span class="pill-count" id="count-clean">0</span>

@@ -125,7 +125,7 @@ const state = {
   filter: 'all', // 'all', 'issues', 'clean'
   searchQuery: '',
   proofreadTab: 'table', // 'table' or 'detail'
-  tableFilter: 'all', // 'all', 'issues', 'clean'
+  tableFilter: 'all',
 
   // Document Viewer Controls
   zoom: 1,
@@ -259,6 +259,7 @@ function invalidateApproval(rec, reason) {
 }
 
 function recordManualChange(rec, side, key, value) {
+  const selected = state.filter === 'all' ? null : getFilteredRecords()[state.currentIndex];
   invalidateApproval(rec, 'Data disunting petugas');
   const before = rec[side]?.[key] ?? '';
   (rec[side] ||= {})[key] = value;
@@ -267,9 +268,16 @@ function recordManualChange(rec, side, key, value) {
     if (verificationFields.every(field => rec.bookSources[field])) rec.requiresReverification = false;
   }
   (rec.changeHistory ||= []).push({ side, key, before, after: value, source: 'manual', at: new Date().toISOString() });
+  preserveRecordSelection(selected);
+}
+
+function hasRecordScan(rec) {
+  return !!(rec.pdfDoc || state.customScans[rec.id]);
 }
 
 function evaluateVerification(rec) {
+  const hasScan = hasRecordScan(rec);
+  const canCompare = state.spreadsheetLoaded && !rec.pairingRequired && hasScan;
   const failed = ['failed', 'timeout'].includes(rec.extraction?.status);
   const book = rec.requiresReverification || failed
     ? Object.fromEntries(verificationFields.map(key => [key,
@@ -277,7 +285,7 @@ function evaluateVerification(rec) {
     : rec.book;
   const warnings = rec.extraction?.fieldDetails?.noAkta?.warnings || [];
   let numberReview = null;
-  if (!rec.pairingRequired && rec.bookSources?.noAkta !== 'manual') {
+  if (hasScan && !rec.pairingRequired && rec.bookSources?.noAkta !== 'manual') {
     if (warnings.includes('verify_numeric_month_against_roman_numeral')) {
       numberReview = 'Periksa angka 1 atau huruf Romawi I pada bagian bulan di scan.';
     } else if (warnings.includes('number_retry_inconclusive') || warnings.includes('number_retry_unavailable')) {
@@ -286,7 +294,7 @@ function evaluateVerification(rec) {
       numberReview = 'Periksa hasil baca ulang nomor pada scan.';
     }
   }
-  return evaluateRecord(rec.pairingRequired ? {} : book, rec.entry, state.spreadsheetLoaded, numberReview);
+  return evaluateRecord(rec.pairingRequired || !hasScan ? {} : book, rec.entry, canCompare, { numberReview, bookSources: rec.bookSources });
 }
 
 function isApproved(rec, result = evaluateVerification(rec)) {
@@ -312,6 +320,7 @@ function approveRecord(rec) {
 }
 
 function applyExtractionResult(rec, incoming = {}) {
+  const selected = state.filter === 'all' ? null : getFilteredRecords()[state.currentIndex];
   incoming = { ...incoming };
   for (const key of ['namaSuami', 'namaIstri']) {
     const compact = String(incoming[key] ?? '').toUpperCase().replace(/[^A-Z]/g, '');
@@ -342,6 +351,7 @@ function applyExtractionResult(rec, incoming = {}) {
     rec.pdfDoc.sourceVersion = sourceVersion;
     saveRenderedScanToDB(rec.pdfDoc.id, rec.pdfDoc.dataURL, rec.pdfDoc.pageImages, rec.pdfDoc.numPages, extracted).catch(() => {});
   }
+  preserveRecordSelection(selected);
   triggerAutoSave();
   return hasExtractedFields(incoming);
 }
@@ -390,15 +400,65 @@ function setRecordFilter(filter) {
   renderAll();
 }
 
+function preserveRecordSelection(rec) {
+  if (!rec || !state.records.includes(rec)) return;
+  let index = getFilteredRecords().indexOf(rec);
+  if (index === -1) {
+    state.filter = 'all';
+    state.tableFilter = 'all';
+    index = getFilteredRecords().indexOf(rec);
+  }
+  state.currentIndex = Math.max(0, index);
+}
+
+function recordStatus(rec, result) {
+  if (!hasRecordScan(rec)) {
+    const name = String(rec.entry?.fileName || rec.fileName || '').toLowerCase();
+    if (name && state.pdfDocuments.some(doc => doc.fileName.toLowerCase() === name)) {
+      return { group: 'review', label: 'Belum dipasangkan', tone: 'warning' };
+    }
+    return { group: 'missing', label: 'Belum ada scan', tone: 'neutral' };
+  }
+  if (rec.pairingRequired) return { group: 'review', label: 'Belum dipasangkan', tone: 'warning' };
+
+  const differences = result.evaluations.filter(field => ['empty', 'format_error', 'mismatch', 'typo'].includes(field.status));
+  if (differences.length) return { group: 'issues', label: `${differences.length} Selisih`, tone: 'issues' };
+  if (isApproved(rec, result)) return { group: 'clean', label: 'Disetujui', tone: 'clean' };
+  if (['failed', 'timeout'].includes(rec.extraction?.status) && result.evaluations.some(field => field.status === 'unread')) {
+    return { group: 'review', label: rec.extraction.status === 'timeout' ? 'OCR melewati batas waktu' : 'OCR lokal gagal', tone: 'warning' };
+  }
+  if (result.evaluations.some(field => field.status === 'review')) {
+    return { group: 'review', label: 'Perlu pemeriksaan OCR', tone: 'warning' };
+  }
+  if (state.spreadsheetLoaded && (rec.requiresReverification || result.evaluations.some(field => field.status === 'unread'))) {
+    return { group: 'review', label: 'Belum terbaca', tone: 'warning' };
+  }
+  return { group: 'review', label: result.isClean ? 'Menunggu persetujuan' : 'Menunggu Excel', tone: 'neutral' };
+}
+
+function recordTotals() {
+  const counts = { issues: 0, missing: 0, review: 0, clean: 0 };
+  let compared = 0;
+  let score = 0;
+  for (const rec of state.records) {
+    const result = evaluateVerification(rec);
+    counts[recordStatus(rec, result).group]++;
+    if (state.spreadsheetLoaded && !rec.pairingRequired && hasRecordScan(rec) &&
+        result.evaluations.some(field => field.bookValue && field.entryValue && field.status !== 'pending')) {
+      compared++;
+      score += result.overallScore;
+    }
+  }
+  return { counts, average: compared ? Math.round(score / compared) : null };
+}
+
 // Get Filtered Records based on current tab & search
 function getFilteredRecords() {
   return state.records.filter((rec) => {
     // Filter Tab Match
     if (state.filter !== 'all') {
       const evalRes = evaluateVerification(rec);
-      const hasIssues = !isApproved(rec, evalRes);
-      if (state.filter === 'issues' && !hasIssues) return false;
-      if (state.filter === 'clean' && hasIssues) return false;
+      if (recordStatus(rec, evalRes).group !== state.filter) return false;
     }
 
     // Search Query Match
@@ -427,32 +487,16 @@ function getFilteredRecords() {
 
 // Update Global Stats in the Top Banner
 function updateStats() {
-  const total = state.records.length;
-  let issuesCount = 0;
-  let cleanCount = 0;
-  let totalScoreSum = 0;
+  const { counts, average } = recordTotals();
+  document.getElementById('stat-total').innerText = state.records.length;
+  document.getElementById('stat-errors').innerText = counts.issues;
+  document.getElementById('stat-clean').innerText = counts.clean;
+  document.getElementById('stat-accuracy').innerText = average === null ? 'Belum dibandingkan' : `${average}%`;
 
-  state.records.forEach(rec => {
-    const evalRes = evaluateVerification(rec);
-    totalScoreSum += evalRes.overallScore;
-
-    if (isApproved(rec, evalRes)) {
-      cleanCount++;
-    } else {
-      issuesCount++;
-    }
-  });
-
-  const avgAccuracy = total > 0 ? Math.round(totalScoreSum / total) : 0;
-
-  document.getElementById('stat-total').innerText = total;
-  document.getElementById('stat-errors').innerText = issuesCount;
-  document.getElementById('stat-clean').innerText = cleanCount;
-  document.getElementById('stat-accuracy').innerText = state.spreadsheetLoaded ? `${avgAccuracy}%` : 'Belum dibandingkan';
-
-  document.getElementById('count-all').innerText = total;
-  document.getElementById('count-issues').innerText = issuesCount;
-  document.getElementById('count-clean').innerText = cleanCount;
+  document.getElementById('count-all').innerText = state.records.length;
+  for (const [group, count] of Object.entries(counts)) {
+    document.getElementById(`count-${group}`).innerText = count;
+  }
 }
 
 // Render Single or Multi-Page Scan Images to Target Canvas
@@ -617,10 +661,9 @@ function triggerFastOnDemandOCR(currentRec, pdfDoc, originalIndex) {
     isFastOCROngoing = false;
     if (!isCurrentDocument(currentRec, pdfDoc)) return;
     applyExtractionResult(currentRec, ext || {});
-    if (getFilteredRecords()[state.currentIndex] === currentRec) {
-      renderProofreadingInspector();
-      updateStats();
-    }
+    updateStats();
+    renderNavigation();
+    if (state.proofreadTab === 'table' || getFilteredRecords()[state.currentIndex] === currentRec) renderProofreadingInspector();
   }).catch(err => {
     isFastOCROngoing = false;
     console.warn('Fast on-demand OCR fallback error:', err);
@@ -658,7 +701,13 @@ function renderDocumentViewer() {
   if (state.pdfLoaded && state.pdfDocuments.length > 0) {
     const pdfDoc = currentRec.pdfDoc;
     if (!pdfDoc) {
-      target.innerHTML = '<div style="padding: 2rem;">Belum ada pasangan PDF yang pasti. Isi nama file PDF pada spreadsheet lalu unggah ulang; pencocokan berdasarkan urutan dinonaktifkan.</div>';
+      const photo = state.customScans[currentRec.id];
+      const status = recordStatus(currentRec, evaluateVerification(currentRec));
+      target.innerHTML = photo
+        ? `<img src="${escapeHTML(photo)}" class="uploaded-cert-img" alt="Scan Buku Akta Nikah" />`
+        : `<div class="scan-status-message">${status.group === 'missing' ? 'Belum ada scan untuk' : 'Periksa pasangan PDF untuk'} <strong>${escapeHTML(currentRec.fileName || 'akta ini')}</strong>.</div>`;
+      if (docDropdown) docDropdown.value = String(originalIndex);
+      if (subtoolbar) subtoolbar.style.display = 'none';
       return;
     }
 
@@ -774,6 +823,8 @@ function renderDocumentViewer() {
     const customPhoto = state.customScans[currentRec.id];
     if (customPhoto) {
       target.innerHTML = `<img src="${customPhoto}" class="uploaded-cert-img" alt="Scan Buku Akta Nikah" />`;
+    } else if (state.spreadsheetLoaded) {
+      target.innerHTML = `<div class="scan-status-message">Belum ada scan untuk <strong>${escapeHTML(currentRec.fileName || 'akta ini')}</strong>.</div>`;
     } else {
       target.innerHTML = renderCertificateSVG(currentRec);
     }
@@ -813,22 +864,10 @@ function renderProofreadingInspector() {
     }
   }
 
-  // Count issues across all records for the badge
-  let totalIssues = 0;
-  state.records.forEach(r => {
-    const ev = evaluateVerification(r);
-    if (!isApproved(r, ev)) {
-      totalIssues++;
-    }
-  });
-
   if (tableBadge) {
-    if (totalIssues > 0) {
-      tableBadge.style.display = 'inline-block';
-      tableBadge.innerText = totalIssues;
-    } else {
-      tableBadge.style.display = 'none';
-    }
+    const { counts } = recordTotals();
+    tableBadge.style.display = counts.issues > 0 ? 'inline-block' : 'none';
+    tableBadge.innerText = counts.issues;
   }
 
   if (state.proofreadTab === 'table') {
@@ -863,20 +902,12 @@ function renderProofreadingTable() {
     return;
   }
 
-  // Compute stats for table filter pills
-  let issuesCount = 0;
-  let cleanCount = 0;
-  state.records.forEach(r => {
-    const ev = evaluateVerification(r);
-    if (!isApproved(r, ev)) issuesCount++;
-    else cleanCount++;
-  });
+  const { counts } = recordTotals();
 
   const curFilter = state.filter || 'all';
   const displayedRecords = getFilteredRecords();
 
-  const selectedRec = getFilteredRecords()[state.currentIndex];
-  const selectedEv = selectedRec ? evaluateVerification(selectedRec) : null;
+  const selectedRec = displayedRecords[state.currentIndex];
 
   // Build Table Rows
   const tableRowsHTML = displayedRecords.map(rec => {
@@ -884,64 +915,34 @@ function renderProofreadingTable() {
     const isSelected = rec === selectedRec;
     const ev = evaluateVerification(rec);
 
-    let rowClass = 'doc-table-row';
-    if (isSelected) rowClass += ' row-active';
-    if (state.spreadsheetLoaded) {
-      if (!isApproved(rec, ev)) rowClass += ' row-issues';
-      else rowClass += ' row-clean';
-    }
+    const status = recordStatus(rec, ev);
+    const rowClass = ['doc-table-row', isSelected && 'row-active',
+      status.group === 'issues' && 'row-issues', status.group === 'clean' && 'row-clean'].filter(Boolean).join(' ');
 
-    // Status Badge
-    let statusBadgeHTML = '';
-    if (!state.spreadsheetLoaded) {
-      statusBadgeHTML = `<span class="status-cell-badge" style="background: rgba(14, 165, 233, 0.1); color: #0284c7;"><i data-lucide="scan" style="width: 12px; height: 12px;"></i> Belum Diperiksa</span>`;
-    } else if (rec.pairingRequired) {
-      statusBadgeHTML = `<span class="status-cell-badge warning">Belum dipasangkan</span>`;
-    } else if (['failed', 'timeout'].includes(rec.extraction?.status) && ev.evaluations.some(field => field.status === 'unread')) {
-      statusBadgeHTML = `<span class="status-cell-badge warning">${rec.extraction.status === 'timeout' ? 'OCR melewati batas waktu' : 'OCR lokal gagal'}</span>`;
-    } else if (rec.requiresReverification || ev.evaluations.some(field => field.status === 'unread')) {
-      statusBadgeHTML = `<span class="status-cell-badge warning">Belum terbaca</span>`;
-    } else if (ev.evaluations.some(field => field.status === 'empty')) {
-      statusBadgeHTML = `<span class="status-cell-badge warning">Belum lengkap</span>`;
-    } else if (ev.totalErrors > 0) {
-      statusBadgeHTML = `<span class="status-cell-badge issues"><i data-lucide="alert-triangle" style="width: 12px; height: 12px;"></i> ${ev.totalErrors} Selisih</span>`;
-    } else if (ev.evaluations.some(field => field.status === 'review')) {
-      statusBadgeHTML = '<span class="status-cell-badge warning">Perlu pemeriksaan</span>';
-    } else if (ev.totalWarnings > 0) {
-      statusBadgeHTML = `<span class="status-cell-badge warning"><i data-lucide="alert-circle" style="width: 12px; height: 12px;"></i> Typo</span>`;
-    } else {
-      statusBadgeHTML = `<span class="status-cell-badge ${isApproved(rec, ev) ? 'clean' : 'warning'}"><i data-lucide="check" style="width: 12px; height: 12px;"></i> ${isApproved(rec, ev) ? 'Disetujui' : 'Sesuai · Belum Diperiksa'}</span>`;
-    }
-
-    // Helper for rendering cell comparison (Scan vs Excel)
-    const renderCellVal = (bookVal, entryVal, fieldKey) => {
-      const bStr = (bookVal || '').trim();
-      const eStr = (entryVal || '').trim();
-
-      if (!state.spreadsheetLoaded) {
-        return bStr
-          ? `<span class="val-buku">${escapeHTML(bStr)}</span>`
-          : `<span class="val-buku-empty">-</span>`;
+    const renderCellVal = field => {
+      const bookValue = escapeHTML(field.bookValue);
+      const entryValue = escapeHTML(field.entryValue);
+      if (!state.spreadsheetLoaded) return `<span class="val-buku">${bookValue || '—'}</span>`;
+      if (!hasRecordScan(rec) || rec.pairingRequired || field.status === 'unread') {
+        return `<span class="val-entry-only" title="Nilai dari Excel">${entryValue || '—'}</span>`;
       }
-
-      const field = ev.evaluations.find(field => field.key === fieldKey);
-      const isMatch = field?.status === 'match';
-
-      if (isMatch && !field.normalization) {
-        return `<span class="val-buku" style="color: var(--primary-700); font-weight: 600;">${escapeHTML(eStr || bStr || '-')}</span>`;
+      if (field.status === 'match' && !field.normalization) {
+        return `<span class="val-buku">${entryValue}</span>`;
       }
+      const isMatch = field.status === 'match';
+      const needsReview = field.status === 'review';
+      const tone = isMatch ? 'primary-700' : needsReview ? 'warning-600' : 'danger-600';
 
       return `
         <div class="table-cell-val">
           <div style="font-size: 0.68rem; color: var(--text-muted);">
-            Scan: <strong style="color: var(--text-main);">${escapeHTML(bStr || '(Kosong)')}</strong>
+            Scan: <strong style="color: var(--text-main);">${bookValue || '(Kosong)'}</strong>
           </div>
-          <div style="font-size: 0.72rem; color: ${isMatch ? 'var(--primary-700)' : field?.status === 'review' ? 'var(--warning-600)' : 'var(--danger-600)'}; font-weight: 700;">
-            Excel: <span class="${isMatch || field?.status === 'review' ? '' : 'val-diff-tag'}">${escapeHTML(eStr || '(Kosong)')}</span>
+          <div style="font-size: 0.72rem; color: var(--${tone}); font-weight: 700;">
+            Excel: <span class="${isMatch || needsReview ? '' : 'val-diff-tag'}">${entryValue || '(Kosong)'}</span>
           </div>
-          ${field?.normalization || field?.status === 'review' ? `<div style="font-size: 0.68rem;">${escapeHTML(field.message)}</div>` : ''}
-        </div>
-      `;
+          ${field.normalization || needsReview ? `<div style="font-size: 0.68rem;">${escapeHTML(field.message)}</div>` : ''}
+        </div>`;
     };
 
     return `
@@ -954,20 +955,9 @@ function renderProofreadingTable() {
             📄 ${escapeHTML(rec.fileName || rec.pdfDoc?.fileName || `Akta ${origIdx + 1}`)}
           </div>
         </td>
-        <td>
-          ${renderCellVal(rec.book?.noAkta, rec.entry?.noAkta, 'noAkta')}
-        </td>
-        <td>
-          ${renderCellVal(rec.book?.tglAkad, rec.entry?.tglAkad, 'tglAkad')}
-        </td>
-        <td>
-          ${renderCellVal(rec.book?.namaSuami, rec.entry?.namaSuami, 'namaSuami')}
-        </td>
-        <td>
-          ${renderCellVal(rec.book?.namaIstri, rec.entry?.namaIstri, 'namaIstri')}
-        </td>
-        <td style="text-align: center; width: 110px;">
-          ${statusBadgeHTML}
+        ${ev.evaluations.map(field => `<td>${renderCellVal(field)}</td>`).join('')}
+        <td style="text-align: center; min-width: 110px;">
+          <span class="status-cell-badge ${status.tone}">${status.label}</span>
         </td>
         <td style="text-align: center; width: 110px;">
           <button class="btn-open-scan-row" data-action="inspect" data-record-index="${origIdx}" title="Buka berkas ini di panel kiri dan tampilkan formulir detail">
@@ -987,17 +977,23 @@ function renderProofreadingTable() {
           <button class="table-filter-btn ${curFilter === 'all' ? 'active' : ''}" data-table-filter="all">
             Semua Dokumen (${state.records.length})
           </button>
-          <button class="table-filter-btn filter-issues ${issuesCount > 0 ? 'has-issues' : ''} ${curFilter === 'issues' ? 'active' : ''}" data-table-filter="issues">
-            🔴 Ada Selisih / Typo (${issuesCount})
+          <button class="table-filter-btn filter-issues ${counts.issues > 0 ? 'has-issues' : ''} ${curFilter === 'issues' ? 'active' : ''}" data-table-filter="issues">
+            🔴 Ada Selisih / Typo (${counts.issues})
+          </button>
+          <button class="table-filter-btn ${curFilter === 'missing' ? 'active' : ''}" data-table-filter="missing">
+            Belum ada scan (${counts.missing})
+          </button>
+          <button class="table-filter-btn ${curFilter === 'review' ? 'active' : ''}" data-table-filter="review">
+            Perlu pemeriksaan (${counts.review})
           </button>
           <button class="table-filter-btn ${curFilter === 'clean' ? 'active' : ''}" data-table-filter="clean">
-            🟢 Valid / Cocok (${cleanCount})
+            🟢 Valid / Cocok (${counts.clean})
           </button>
         </div>
 
         <div class="table-info-hint">
           <i data-lucide="info" style="width: 14px; height: 14px; color: var(--accent-gold); flex-shrink: 0;"></i>
-          <span>Klik baris untuk merujuk ke scan PDF di panel kiri. Termasuk hasil OCR yang belum diperiksa.</span>
+          <span>Pilih baris untuk melihat scan atau nilai Excel dan status pemeriksaannya.</span>
         </div>
       </div>
 
@@ -1041,9 +1037,7 @@ function renderProofreadingTable() {
                 ${selectedRec.entry?.noAkta ? `(${escapeHTML(selectedRec.entry.noAkta)})` : ''}
               </div>
               <div style="font-size: 0.74rem; color: var(--text-muted);">
-                ${selectedEv && !selectedEv.isClean
-                  ? `<span style="color: var(--danger-600); font-weight: 700;">⚠️ Terdapat ${selectedEv.totalErrors + selectedEv.totalWarnings} bidang perlu ditinjau.</span>`
-                  : `<span style="color: var(--primary-600); font-weight: 600;">✓ Data buku scan dan spreadsheet telah sesuai 100%.</span>`}
+                ${recordStatus(selectedRec, evaluateVerification(selectedRec)).label}
               </div>
             </div>
           </div>
@@ -1079,7 +1073,6 @@ function renderProofreadingTable() {
           const card = container.querySelector('.selected-doc-action-card');
           if (card) {
             const selectedRec = state.records[idx];
-            const selectedEv = selectedRec ? evaluateVerification(selectedRec) : null;
             const noPill = card.querySelector('.doc-no-pill');
             if (noPill) noPill.textContent = `#${selectedRec.no || idx + 1}`;
             const titleEl = card.querySelector('div[style*="font-weight: 700"]');
@@ -1087,11 +1080,7 @@ function renderProofreadingTable() {
               titleEl.innerHTML = `Dokumen Terpilih: <strong>${escapeHTML(selectedRec.fileName || selectedRec.pdfDoc?.fileName || `Akta ${idx + 1}`)}</strong> ${selectedRec.entry?.noAkta ? `(${escapeHTML(selectedRec.entry.noAkta)})` : ''}`;
             }
             const descEl = card.querySelector('div[style*="font-size: 0.74rem"]');
-            if (descEl) {
-              descEl.innerHTML = selectedEv && !selectedEv.isClean
-                ? `<span style="color: var(--danger-600); font-weight: 700;">⚠️ Terdapat ${selectedEv.totalErrors + selectedEv.totalWarnings} bidang perlu ditinjau.</span>`
-                : `<span style="color: var(--primary-600); font-weight: 600;">✓ Data buku scan dan spreadsheet telah sesuai 100%.</span>`;
-            }
+            if (descEl) descEl.textContent = recordStatus(selectedRec, evaluateVerification(selectedRec)).label;
           }
         }
       }
@@ -1168,7 +1157,11 @@ function renderProofreadingDetail() {
   let bannerClass = 'status-clean';
   let badgeIndicator = '<span class="status-badge-indicator success"><i data-lucide="check" style="width: 14px; height: 14px;"></i> Sesuai — Menunggu Persetujuan Petugas</span>';
 
-  if (!state.spreadsheetLoaded) {
+  const status = recordStatus(currentRec, evalRes);
+  if (status.group === 'missing') {
+    bannerClass = 'status-warning';
+    badgeIndicator = '<span class="status-badge-indicator warning">Belum ada scan</span>';
+  } else if (!state.spreadsheetLoaded) {
     bannerClass = 'status-clean';
     badgeIndicator = `
       <span class="status-badge-indicator" style="background: rgba(14, 165, 233, 0.12); color: #0284c7; border: 1px solid rgba(14, 165, 233, 0.25);">
@@ -1183,7 +1176,7 @@ function renderProofreadingDetail() {
     badgeIndicator = `<span class="status-badge-indicator danger"><i data-lucide="alert-triangle" style="width: 14px; height: 14px;"></i> Terdapat ${evalRes.totalErrors} Kesalahan</span>`;
   } else if (evalRes.totalWarnings > 0) {
     bannerClass = 'status-warning';
-    badgeIndicator = `<span class="status-badge-indicator warning"><i data-lucide="alert-circle" style="width: 14px; height: 14px;"></i> Perlu Perhatian (${evalRes.totalWarnings} Catatan)</span>`;
+    badgeIndicator = `<span class="status-badge-indicator warning">${status.label}</span>`;
   }
 
   // Cross-Field Legal Alerts
@@ -1239,8 +1232,8 @@ function renderProofreadingDetail() {
 
           // Render diff representation
           const diffHTML = f.diff.map(d => {
-            if (d.type === 'del') return `<span class="diff-del" title="Kurang dari spreadsheet: '${d.text}'">${escapeHTML(d.text)}</span>`;
-            if (d.type === 'ins') return `<span class="diff-ins" title="Kelebihan/Salah ketik di spreadsheet: '${d.text}'">${escapeHTML(d.text)}</span>`;
+            if (d.type === 'del') return `<span class="diff-del" title="Hanya pada bacaan buku: '${escapeHTML(d.text)}'">${escapeHTML(d.text)}</span>`;
+            if (d.type === 'ins') return `<span class="diff-ins" title="Hanya pada spreadsheet: '${escapeHTML(d.text)}'">${escapeHTML(d.text)}</span>`;
             return `<span class="diff-same">${escapeHTML(d.text)}</span>`;
           }).join('');
 
@@ -1250,10 +1243,10 @@ function renderProofreadingDetail() {
             <div class="${rowClass}">
               <div class="f-title-col">
                 <span class="f-name">${f.label}</span>
-                <span class="similarity-badge ${f.similarity === 100 ? 'sim-100' : f.status === 'review' || f.similarity >= 75 ? 'sim-warning' : 'sim-danger'}">
+                <span class="similarity-badge ${f.similarity === 100 ? 'sim-100' : ['review', 'pending', 'unread'].includes(f.status) || f.similarity >= 75 ? 'sim-warning' : 'sim-danger'}">
                   ${!state.spreadsheetLoaded
-                    ? (f.status === 'review' ? 'Perlu pemeriksaan' : f.bookValue ? '✓ Terbaca dari Scan' : '⏳ Belum Terdeteksi')
-                    : (f.status === 'unread' ? 'Belum terbaca' : f.status === 'empty' ? 'Belum lengkap' : f.status === 'review' ? 'Perlu pemeriksaan' : f.status === 'match' ? (f.normalization ? '✓ Sesuai · Format gelar' : '✓ Sesuai') : `${f.similarity}% Mirip`)}
+                    ? (f.status === 'review' ? 'Perlu pemeriksaan OCR' : f.bookValue ? '✓ Terbaca dari Scan' : '⏳ Belum Terdeteksi')
+                    : (f.status === 'pending' ? status.label : f.status === 'unread' ? 'Belum terbaca' : f.status === 'empty' ? 'Belum lengkap' : f.status === 'review' ? 'Perlu pemeriksaan OCR' : f.status === 'match' ? (f.normalization ? '✓ Sesuai · Format gelar' : '✓ Sesuai') : `${f.similarity}% Mirip`)}
                 </span>
               </div>
 
@@ -1279,17 +1272,17 @@ function renderProofreadingDetail() {
                   <span>Entry Spreadsheet:</span>
                   ${!state.spreadsheetLoaded
                     ? `<span style="font-size: 0.65rem; color: var(--text-muted); font-weight: 600;">Belum Diunggah</span>`
-                    : (f.status === 'review' ? '<span style="font-size: 0.65rem; color: var(--warning-600);">Periksa scan</span>' : f.similarity < 100 ? `<span style="font-size: 0.65rem; color: var(--danger-600); font-weight: bold;">Selisih Teks</span>` : '')}
+                    : (f.status === 'review' ? '<span style="font-size: 0.65rem; color: var(--warning-600);">Periksa scan</span>' : ['typo', 'mismatch', 'empty', 'format_error'].includes(f.status) ? `<span style="font-size: 0.65rem; color: var(--danger-600); font-weight: bold;">Selisih Teks</span>` : '')}
                 </div>
                 <input
                   type="text"
                   class="f-entry-input ${inputClass}"
                   data-field-key="${f.key}"
                   value="${escapeHTML(f.entryValue)}"
-                  title="${f.message}"
+                  title="${escapeHTML(f.message)}"
                   placeholder="${!state.spreadsheetLoaded ? 'Unggah file Excel untuk mencocokkan...' : 'Ketik nilai entry spreadsheet...'}"
                 />
-                ${state.spreadsheetLoaded && f.similarity < 100 ? `<div class="diff-preview-box">${diffHTML}</div>` : ''}
+                ${state.spreadsheetLoaded && f.similarity < 100 && diffHTML ? `<div class="diff-preview-box">${diffHTML}</div>` : ''}
                 ${(state.spreadsheetLoaded || f.status === 'review') && f.message && (f.similarity < 100 || f.normalization) ? `<div style="font-size: 0.68rem; color: ${f.severity === 'danger' ? 'var(--danger-600)' : f.severity === 'success' ? 'var(--primary-700)' : 'var(--warning-600)'}; font-weight: 600;">${escapeHTML(f.message)}</div>` : ''}
               </div>
 
@@ -1402,6 +1395,7 @@ function renderProofreadingDetail() {
     });
 
     input.addEventListener('change', () => {
+      renderNavigation();
       renderProofreadingInspector();
       updateStats();
       triggerAutoSave();
@@ -1420,6 +1414,7 @@ function renderProofreadingDetail() {
     });
 
     input.addEventListener('change', () => {
+      renderNavigation();
       renderProofreadingInspector();
       updateStats();
       triggerAutoSave();
@@ -1453,6 +1448,7 @@ function renderProofreadingDetail() {
         const ext = await recognizeMultiPageAkta(pdfDoc, undefined, { engine });
         if (!isCurrentDocument(currentRec, pdfDoc)) return;
         const updated = applyExtractionResult(currentRec, ext || {});
+        renderNavigation();
         renderProofreadingInspector();
         updateStats();
         showNotification('Hasil OCR', ext?.error || (updated ? 'Hasil pembacaan tersedia dan menunggu pemeriksaan petugas.' : 'Tidak ditemukan teks baru. Periksa scan secara manual.'), ext?.error ? 'warning' : 'info');
@@ -1511,6 +1507,9 @@ function renderProofreadingDetail() {
 
 // Render Top Carousel & Navigation Info
 function renderNavigation() {
+  document.querySelectorAll('.filter-pill').forEach(pill => {
+    pill.classList.toggle('active', pill.dataset.filter === state.filter);
+  });
   const counter = document.getElementById('nav-counter');
   const jumpInput = document.getElementById('input-jump-rec');
   const prevBtn = document.getElementById('btn-prev-rec');
@@ -1773,8 +1772,6 @@ function setupEvents() {
   // Filter Pills
   document.querySelectorAll('.filter-pill').forEach(pill => {
     pill.addEventListener('click', () => {
-      document.querySelectorAll('.filter-pill').forEach(p => p.classList.remove('active'));
-      pill.classList.add('active');
       setRecordFilter(pill.getAttribute('data-filter'));
       if (viewport) viewport.scrollTo({ top: 0, behavior: 'smooth' });
     });
