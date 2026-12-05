@@ -15,6 +15,7 @@ import traceback
 import hashlib
 from pathlib import Path
 from importlib.metadata import version, PackageNotFoundError
+from functools import partial
 from itertools import count
 from threading import Lock
 from datetime import date
@@ -519,7 +520,7 @@ def process_document(doc_data):
             images, ocr_engine, extract_no_akta, extract_tanggal_akad,
             clean_person_name, is_valid_name, split_joined_name,
             refine_header=header_date_candidate, refine_names=refine_spouse_names,
-            refine_number=number_region_candidate,
+            refine_number=partial(number_region_candidate, rapid_recognizer=getattr(ocr_engine, "text_rec", None)),
         )
         ocr_ms = (perf_counter() - ocr_started) * 1000
     response["fileName"] = doc_data.get("fileName", "")

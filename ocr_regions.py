@@ -174,18 +174,20 @@ def recognize_regions(regions):
     return json.loads(completed.stdout)["results"]
 
 
-NUMBER_CANDIDATE = re.compile(
-    r"(?P<serial>[0-9QO]{1,4})/(?P<register>\d{1,4})/(?P<month>[IVX1]+|[0-9]{1,2})/(?P<year>(?:19|20)\d{2})",
-    re.I,
-)
+NUMBER_PREFIX = r"(?P<serial>[0-9QO]{1,4})/(?P<register>\d{1,4})/(?P<month>[IVX1]+|[0-9]{1,2})"
+NUMBER_YEAR = r"(?P<year>(?:19|20)\d{2})"
+NUMBER_CANDIDATE = re.compile(NUMBER_PREFIX + "/" + NUMBER_YEAR, re.I)
+# A lost final separator can locate the crop but only a complete reread can fill the field.
+NUMBER_ANCHOR_READING = re.compile(NUMBER_PREFIX + "/?" + NUMBER_YEAR, re.I)
 ROMAN_MONTHS = {"I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"}
+NUMBER_MONTHS = ROMAN_MONTHS | {str(n) for n in range(1, 13)}
 
 
-def number_region_candidate(image, rows, extract_number):
+def number_region_candidate(image, rows, extract_number, *, rapid_recognizer=None):
     """Reread the detected value beside the printed Nomor Akta label."""
     boxes = [box for row in rows for box in row]
     labels = [box for box in boxes if re.search(r"nomor\s*akta", box.get("text", ""), re.I)]
-    candidates = [box for box in boxes if NUMBER_CANDIDATE.fullmatch(box.get("text", "").strip(" ."))
+    candidates = [box for box in boxes if NUMBER_ANCHOR_READING.fullmatch(box.get("text", "").strip(" ."))
                   and any(box["cx"] > label["cx"] and abs(box["cy"] - label["cy"]) <=
                           1.5 * max(box["h"], label["h"]) for label in labels)]
     if len(candidates) != 1:
@@ -196,66 +198,89 @@ def number_region_candidate(image, rows, extract_number):
     if crop is None:
         return None
 
-    cleaned = clean_form_dots(crop)
-    opened = [255 - cv2.morphologyEx(
-        255 - cleaned, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
-    ) for size in (2, 3)]
-    thickened = cv2.erode(cleaned, np.ones((2, 2), np.uint8))
-    raster_ids = {}
-    regions = []
-    for index, variant in enumerate((cleaned, *opened, thickened)):
-        ok, png = cv2.imencode(".png", variant)
-        if not ok:
-            continue
-        encoded = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
-        for kind in ("number", "number-raw-line"):
-            region_id = f"{kind}_{index}"
-            raster_ids[region_id] = png.tobytes()
-            regions.append({"id": region_id, "kind": kind, "image": encoded})
-
-    original = NUMBER_CANDIDATE.fullmatch(target["text"].strip(" ."))
+    original = NUMBER_ANCHOR_READING.fullmatch(target["text"].strip(" ."))
     evidence = {
         "rawText": target["text"], "status": "review", "page": 1,
         "source": "local-number-region", "previousReading": target["text"],
         "boxes": [target["quad"].tolist()], "coordinateSpace": "normalized_page_pixels",
         "regionReadings": [],
     }
-    try:
-        readings = recognize_regions(regions)
-    except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
-        evidence["warnings"] = ["number_retry_unavailable"]
-        evidence["retryError"] = str(error)
-        return "", evidence
-
     supported = {}
-    seen = set()
-    for reading in readings:
-        region_id = reading.get("id")
-        if region_id not in raster_ids or region_id in seen:
-            continue
-        seen.add(region_id)
-        evidence["regionReadings"].append(reading)
-        raw = reading.get("text", "")
-        if not isinstance(raw, str) or reading.get("confidence", 0) < 35:
-            continue
-        value = re.sub(r"\s+", "", raw).upper()
-        match = NUMBER_CANDIDATE.fullmatch(value)
-        if not match or not match["serial"].isdigit() or extract_number([value]) != value:
-            continue
-        month = match["month"]
-        if month not in ROMAN_MONTHS and month not in {str(n) for n in range(1, 13)}:
-            continue
-        # Rereading may resolve a glyph, but must retain the independently read
-        # register and year, and all legible digits in the first group.
-        if match["register"] != original["register"] or match["year"] != original["year"]:
-            continue
-        if len(match["serial"]) != len(original["serial"]) or any(
-            before.isdigit() and before != after for before, after in zip(original["serial"], match["serial"])
-        ):
-            continue
-        supported.setdefault(value, set()).add(raster_ids[region_id])
 
-    if len(supported) != 1 or len(next(iter(supported.values()))) < 2:
+    def collect(readings, raster_ids, minimum_confidence):
+        seen = set()
+        for reading in readings:
+            region_id = reading.get("id")
+            if region_id not in raster_ids or region_id in seen:
+                continue
+            seen.add(region_id)
+            evidence["regionReadings"].append(reading)
+            raw = reading.get("text", "")
+            if not isinstance(raw, str) or reading.get("confidence", 0) < minimum_confidence:
+                continue
+            value = re.sub(r"\s+", "", raw).upper()
+            match = NUMBER_CANDIDATE.fullmatch(value)
+            if not match or not match["serial"].isdigit() or extract_number([value]) != value:
+                continue
+            if match["month"] not in NUMBER_MONTHS:
+                continue
+            # Keep the already legible digits from the original scan reading.
+            if match["register"] != original["register"] or match["year"] != original["year"]:
+                continue
+            if len(match["serial"]) != len(original["serial"]) or any(
+                before.isdigit() and before != after for before, after in zip(original["serial"], match["serial"])
+            ):
+                continue
+            supported.setdefault(value, set()).add(raster_ids[region_id])
+
+    def has_agreement():
+        return len(supported) == 1 and len(next(iter(supported.values()))) >= 2
+
+    if callable(rapid_recognizer):
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        enhanced = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 4)).apply(gray)
+        # Remove slow changes in brightness from the security paper without
+        # eroding the narrow strokes and printed separators.
+        window = max(3, int(gray.shape[0] / 3) | 1)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (window, window))
+        background = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, kernel)
+        flattened = cv2.divide(gray, background, scale=255)
+        rasters = (crop, cv2.cvtColor(enhanced, cv2.COLOR_GRAY2BGR),
+                   cv2.cvtColor(flattened, cv2.COLOR_GRAY2BGR))
+        try:
+            predictions, _ = rapid_recognizer(list(rasters))
+            raster_ids = {f"rapid_{index}": raster.tobytes() for index, raster in enumerate(rasters)}
+            readings = [{"id": f"rapid_{index}", "text": text.strip(), "confidence": float(confidence) * 100}
+                        for index, (text, confidence) in enumerate(predictions)]
+            collect(readings, raster_ids, minimum_confidence=88)
+        except (cv2.error, OSError, RuntimeError, ValueError, TypeError) as error:
+            evidence["rapidRetryError"] = str(error)
+
+    if not has_agreement():
+        cleaned = clean_form_dots(crop)
+        opened = [255 - cv2.morphologyEx(
+            255 - cleaned, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+        ) for size in (2, 3)]
+        thickened = cv2.erode(cleaned, np.ones((2, 2), np.uint8))
+        raster_ids = {}
+        regions = []
+        for index, variant in enumerate((cleaned, *opened, thickened)):
+            ok, png = cv2.imencode(".png", variant)
+            if not ok:
+                continue
+            encoded = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+            for kind in ("number", "number-raw-line"):
+                region_id = f"{kind}_{index}"
+                raster_ids[region_id] = variant.tobytes()
+                regions.append({"id": region_id, "kind": kind, "image": encoded})
+        try:
+            collect(recognize_regions(regions), raster_ids, minimum_confidence=35)
+        except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+            evidence["warnings"] = ["number_retry_unavailable"]
+            evidence["retryError"] = str(error)
+            return "", evidence
+
+    if not has_agreement():
         evidence["warnings"] = ["number_retry_inconclusive"]
         return "", evidence
 

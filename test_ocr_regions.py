@@ -595,6 +595,37 @@ class NumberRegionTests(unittest.TestCase):
                 self.assertEqual(detail["warnings"], ["number_retry_inconclusive"])
                 self.assertEqual(detail["rawText"], "Q025/025/1/2019")
 
+    def test_rapidocr_crop_can_resolve_noise_without_tesseract(self):
+        rapid = Mock(return_value=([("0025/025/1/2019", .94), ("0025/025/1/2019", .91)], 0.01))
+        colored = self.crop.copy()
+        colored[:, :, 0] = 220
+        with patch.object(regions, "line_crop", return_value=colored), \
+                patch.object(regions, "recognize_regions") as tesseract:
+            value, detail = regions.number_region_candidate(
+                self.image, self.rows, self.extract, rapid_recognizer=rapid
+            )
+        tesseract.assert_not_called()
+        self.assertEqual(value, "0025/025/1/2019")
+        self.assertEqual(detail["previousReading"], "Q025/025/1/2019")
+        self.assertIn("verify_numeric_month_against_roman_numeral", detail["warnings"])
+
+    def test_lost_separator_can_trigger_a_reread_from_the_scan(self):
+        self.rows[1][0]["text"] = "0025/025/112019"
+        incomplete = [dict(reading, text="0025/025/112019") for reading in self.readings]
+        self.assertEqual(self.read(incomplete)[0], "")
+        self.assertEqual(self.read(self.readings)[0], "0025/025/1/2019")
+
+    def test_conflicting_rapidocr_and_tesseract_readings_stay_pending(self):
+        rapid = Mock(return_value=([("0025/025/I/2019", .94), ("Q025/025/1/2019", .91)], 0.01))
+        with patch.object(regions, "line_crop", return_value=self.crop), \
+                patch.object(regions, "recognize_regions", return_value=self.readings):
+            value, detail = regions.number_region_candidate(
+                self.image, self.rows, self.extract, rapid_recognizer=rapid
+            )
+        self.assertEqual(value, "")
+        self.assertIn("number_retry_inconclusive", detail["warnings"])
+        self.assertEqual(len(detail["regionReadings"]), 4)
+
     def test_does_not_change_other_groups_or_insert_missing_slashes(self):
         for text in ("0025/925/1/2019", "0025/025/1/2018", "0035/025/1/2019", "0025/025/112019"):
             with self.subTest(text=text):
