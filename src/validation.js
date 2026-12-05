@@ -316,7 +316,13 @@ function ambiguousRomanMonth(left, right) {
     && a[2].toUpperCase() !== b[2].toUpperCase();
 }
 
-export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = true) {
+export function reviewSignature(mapping, key, value) {
+  const region = mapping?.fields?.[key];
+  if (!region?.confirmed || !value || !mapping.documentKey) return null;
+  return JSON.stringify([mapping.documentKey, mapping.profileId, region.page, region.x, region.y, region.w, region.h, value]);
+}
+
+export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = true, record) {
   const fields = [
     { key: 'noAkta', label: 'Nomor Akta Nikah', category: 'Identitas Akta' },
     { key: 'tglAkad', label: 'Tanggal Akad Nikah', category: 'Identitas Akta' },
@@ -329,6 +335,7 @@ export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = t
   let totalWarnings = 0;
   let matchesCount = 0;
 
+  const handwritten = record?.fieldMapping?.profileId === 'model-a1';
   for (const field of fields) {
     const bookVal = (bookData?.[field.key] ?? '').toString().trim();
     const entryVal = (entryData?.[field.key] ?? '').toString().trim();
@@ -340,7 +347,13 @@ export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = t
     let severity;
     let normalization = null;
 
-    if (!isSpreadsheetLoaded) {
+    const signature = handwritten && reviewSignature(record.fieldMapping, field.key, bookVal);
+    if (handwritten && (!signature || record.fieldReviews?.[field.key] !== signature || record.bookSources?.[field.key] !== 'manual')) {
+      status = 'review';
+      message = 'Konfirmasi bacaan pada potongan scan.';
+      severity = 'warning';
+      totalWarnings++;
+    } else if (!isSpreadsheetLoaded) {
       status = 'pending';
       message = 'Menunggu spreadsheet untuk perbandingan';
       severity = 'warning';
@@ -364,7 +377,7 @@ export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = t
       severity = 'danger';
       diff = computeCharDiff(bookVal, entryVal);
       totalErrors++;
-    } else if (field.key === 'noAkta' && ambiguousRomanMonth(bookVal, entryVal)) {
+    } else if (field.key === 'noAkta' && !handwritten && ambiguousRomanMonth(bookVal, entryVal)) {
       status = 'review';
       message = 'Periksa scan: huruf Romawi I dan angka 1 pada bagian bulan belum dapat dibedakan. Belum dihitung cocok.';
       severity = 'warning';

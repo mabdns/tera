@@ -18,7 +18,7 @@ export function generateBeritaAcaraHTML(records, auditorName = 'Petugas Verifika
   let totalClean = 0;
 
   records.forEach((rec, idx) => {
-    const evalResult = evaluateRecord(rec.book, rec.entry);
+    const evalResult = evaluateRecord(rec.book, rec.entry, true, rec);
     const issues = evalResult.evaluations.filter(e => e.status !== 'match');
 
     if (issues.length === 0 && evalResult.crossFieldNotes.length === 0) {
@@ -32,7 +32,7 @@ export function generateBeritaAcaraHTML(records, auditorName = 'Petugas Verifika
           field: issue.label,
           bukuVal: issue.bookValue || '(Kosong)',
           entryVal: issue.entryValue || '(Kosong)',
-          tipe: issue.status === 'typo' ? 'Typo / Salah Ketik' : issue.status === 'format_error' ? 'Format NIK Salah' : 'Selisih Data',
+          tipe: issue.status === 'review' ? 'Perlu pemeriksaan' : issue.status === 'typo' ? 'Typo / Salah Ketik' : issue.status === 'format_error' ? 'Format NIK Salah' : 'Selisih Data',
           status: rec.statusVerifikasi || 'Telah Dikoreksi'
         });
       });

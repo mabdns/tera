@@ -110,6 +110,7 @@ function serializeSessionState(sessionData) {
       requiresReverification: r.requiresReverification,
       pairingRequired: r.pairingRequired,
       extraction: r.extraction,
+      fieldReviews: r.fieldReviews,
       fieldMapping: r.fieldMapping
     })),
     currentIndex: sessionData.currentIndex || 0,

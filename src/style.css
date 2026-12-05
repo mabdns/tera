@@ -2730,3 +2730,8 @@ body {
 .field-map-dialog footer { position: sticky; bottom: -1.25rem; background: #fff; padding: .75rem 0 .25rem; box-shadow: 0 -8px 12px #ffffffed; }
 .subtoolbar-left { flex-wrap: wrap; }
 #btn-field-mapping { flex-shrink: 0; padding: .35rem .65rem; font-size: .78rem; }
+
+.field-review-dialog { width: min(38rem, 94vw); padding: 1.25rem; }
+.field-review-dialog canvas { display: block; width: auto; max-width: 100%; max-height: 38vh; margin: 1rem auto; }
+.field-review-dialog label, .field-review-dialog input { display: block; width: 100%; }
+.field-review-dialog input { margin: .4rem 0 1rem; padding: .6rem; font: inherit; }

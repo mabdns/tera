@@ -56,12 +56,17 @@ nama `1.pdf` pada folder lain tidak otomatis menggunakan pemetaan lama.
 Sesi yang dipulihkan dan impor ulang Excel untuk PDF yang sama mempertahankan
 pemetaan. **Mulai dari Awal** tetap menghapus sesi, termasuk pemetaannya.
 
-Tahap ini hanya menyediakan pemetaan dan bukti gambar. Kotak awal adalah
-perkiraan geometris, **bukan deteksi label otomatis atau bukti akurasi OCR**.
-Editor tidak menjalankan OCR, mengganti nilai buku/Excel, atau menyetujui akta.
-Penyimpanan pemetaan membatalkan persetujuan akta sebelumnya. Jalur **Pindai OCR**
-dan **Ekstrak OCR** yang ada belum memakai kotak ini; pembacaan tulisan tangan
-serta integrasi crop ke mesin OCR/batch merupakan tahap berikutnya.
+Kotak awal adalah perkiraan geometris. Penyimpanan pemetaan membatalkan
+persetujuan akta sebelumnya.
+
+### Pemeriksaan tulisan tangan Model A.1
+
+Setelah menyimpan pemetaan, buka **Detail Akta** dan pilih **Periksa potongan**
+pada bidang yang ingin dibaca. Ketik bacaan dari scan, lalu klik **Konfirmasi
+bacaan**. Jika PDF sudah dipasangkan dengan Excel, hasil perbandingan langsung
+diperbarui. Bidang yang masih **Perlu pemeriksaan** belum dihitung sebagai
+selisih. Perubahan kotak membatalkan konfirmasi bacaan bidang terkait.
+Persetujuan akhir dokumen tetap dilakukan melalui **Tandai Selesai & Lanjut**.
 
 ## ✨ Fitur Utama
 
