@@ -8,7 +8,7 @@
 import './style.css';
 import { openFieldMapping } from './fieldMappingUI.js';
 import { reviewField } from './fieldReviewUI.js';
-import { evaluateRecord, reviewSignature } from './validation.js';
+import { confirmedBookField, evaluateRecord, reviewSignature } from './validation.js';
 import { renderCertificateSVG } from './certificateRenderer.js';
 import { parseSpreadsheet, exportCorrectedExcel, exportArsipInventarisExcel } from './excelHelper.js';
 import { recognizeDocumentText, parseKUAFieldsFromOCR, recognizeMultiPageAkta, checkLocalAIService } from './ocrHelper.js';
@@ -277,6 +277,9 @@ function evaluateVerification(rec) {
     ? Object.fromEntries(verificationFields.map(key => [key,
       (failed ? rec.bookSources?.[key] === 'manual' : rec.bookSources?.[key]) ? rec.book?.[key] : '']))
     : rec.book;
+  if (rec.pairingRequired && rec.pdfDoc && rec.fieldMapping?.profileId === 'model-a1') {
+    return evaluateRecord(book, {}, false, rec);
+  }
   return evaluateRecord(rec.pairingRequired ? {} : book, rec.entry, state.spreadsheetLoaded, rec);
 }
 
@@ -362,6 +365,24 @@ function findUniqueDocument(rec, docs) {
   if (!name) return null;
   const matches = docs.filter(doc => doc.fileName.toLowerCase() === name);
   return matches.length === 1 ? matches[0] : null;
+}
+
+function findConfirmedDocument(entry, previousRecords, documents) {
+  // Accept the archive's numbered alias only with independently confirmed book identity.
+  const alias = /^(\d+)\.pdf$/i.exec(entry.fileName || '');
+  if (!alias || documents.some(doc => doc.fileName.toLowerCase() === entry.fileName.toLowerCase())) return null;
+  const candidates = previousRecords.filter(record => {
+    const doc = record.pdfDoc;
+    if (!doc || !documents.includes(doc) || record.requiresReverification || record.fieldMapping?.profileId !== 'model-a1') return false;
+    const name = /^(\d+) \(\d{4}\)\.pdf$/i.exec(doc.fileName);
+    if (name?.[1] !== alias[1]) return false;
+    const { noAkta, tglAkad } = record.book;
+    if (!confirmedBookField(record, 'noAkta', noAkta) || !confirmedBookField(record, 'tglAkad', tglAkad)) return false;
+    const comparison = evaluateRecord(record.book, entry, true, record);
+    return comparison.evaluations.filter(field => field.key === 'noAkta' || field.key === 'tglAkad')
+      .every(field => field.status === 'match');
+  });
+  return candidates.length === 1 ? candidates[0].pdfDoc : null;
 }
 
 function selectTableRecord(index, detail = false) {
@@ -1247,10 +1268,10 @@ function renderProofreadingDetail() {
             <div class="${rowClass}">
               <div class="f-title-col">
                 <span class="f-name">${f.label}</span>
-                <span class="similarity-badge ${f.similarity === 100 ? 'sim-100' : f.status === 'review' || f.similarity >= 75 ? 'sim-warning' : 'sim-danger'}">
+                <span class="similarity-badge ${f.similarity === 100 ? 'sim-100' : ['review', 'pending'].includes(f.status) || f.similarity >= 75 ? 'sim-warning' : 'sim-danger'}">
                   ${f.status === 'review' ? 'Perlu pemeriksaan' : !state.spreadsheetLoaded
                     ? (f.bookValue ? '✓ Terbaca dari Scan' : '⏳ Belum Terdeteksi')
-                    : (f.status === 'unread' ? 'Belum terbaca' : f.status === 'empty' ? 'Belum lengkap' : f.status === 'match' ? (f.normalization ? '✓ Sesuai · Format gelar' : '✓ Sesuai') : `${f.similarity}% Mirip`)}
+                    : (f.status === 'pending' ? 'Menunggu pasangan Excel' : f.status === 'unread' ? 'Belum terbaca' : f.status === 'empty' ? 'Belum lengkap' : f.status === 'match' ? (f.normalization === 'akta-year-format' ? '✓ Sesuai · Format tahun' : f.normalization ? '✓ Sesuai · Format gelar' : '✓ Sesuai') : `${f.similarity}% Mirip`)}
                 </span>
               </div>
 
@@ -1275,7 +1296,7 @@ function renderProofreadingDetail() {
                   <span>Entry Spreadsheet:</span>
                   ${!state.spreadsheetLoaded
                     ? `<span style="font-size: 0.65rem; color: var(--text-muted); font-weight: 600;">Belum Diunggah</span>`
-                    : (f.status === 'review' ? '<span style="font-size: 0.65rem; color: var(--warning-600);">Periksa scan</span>' : f.similarity < 100 ? `<span style="font-size: 0.65rem; color: var(--danger-600); font-weight: bold;">Selisih Teks</span>` : '')}
+                    : (f.status === 'pending' ? '' : f.status === 'review' ? '<span style="font-size: 0.65rem; color: var(--warning-600);">Periksa scan</span>' : f.similarity < 100 ? `<span style="font-size: 0.65rem; color: var(--danger-600); font-weight: bold;">Selisih Teks</span>` : '')}
                 </div>
                 <input
                   type="text"
@@ -1285,7 +1306,7 @@ function renderProofreadingDetail() {
                   title="${escapeHTML(f.message)}"
                   placeholder="${!state.spreadsheetLoaded ? 'Unggah file Excel untuk mencocokkan...' : 'Ketik nilai entry spreadsheet...'}"
                 />
-                ${state.spreadsheetLoaded && f.similarity < 100 ? `<div class="diff-preview-box">${diffHTML}</div>` : ''}
+                ${state.spreadsheetLoaded && diffHTML && f.similarity < 100 ? `<div class="diff-preview-box">${diffHTML}</div>` : ''}
                 ${state.spreadsheetLoaded && f.message && (f.similarity < 100 || f.normalization) ? `<div style="font-size: 0.68rem; color: ${f.severity === 'danger' ? 'var(--danger-600)' : f.severity === 'success' ? 'var(--primary-700)' : 'var(--warning-600)'}; font-weight: 600;">${escapeHTML(f.message)}</div>` : ''}
               </div>
 
@@ -2168,16 +2189,22 @@ function setupEvents() {
           return;
         }
 
+        const previousRecords = state.records;
+        const selected = getFilteredRecords()[state.currentIndex]?.pdfDoc;
         state.spreadsheetLoaded = true;
         state.spreadsheetFileName = file.name;
 
-        const previousRecords = state.records;
-        const links = parsed.records.map(rec => findUniqueDocument(rec, state.pdfDocuments));
+        const explicitLinks = parsed.records.map(rec => findUniqueDocument(rec, state.pdfDocuments));
+        const links = explicitLinks.map((doc, index) => {
+          if (doc) return doc;
+          const confirmed = findConfirmedDocument(parsed.records[index].entry, previousRecords, state.pdfDocuments);
+          return explicitLinks.includes(confirmed) ? null : confirmed;
+        });
         const retained = new Set();
         parsed.records.forEach((rec, idx) => {
           const doc = links[idx];
           const unique = doc && links.filter(link => link === doc).length === 1;
-          const previous = unique ? previousRecords.find(old => old.pdfDoc?.id === doc.id) : null;
+          const previous = unique ? previousRecords.find(old => old.pdfDoc === doc) : null;
           rec.sourceVersion = sourceVersion;
           rec.pairingRequired = !unique;
           if (previous) {
@@ -2201,7 +2228,13 @@ function setupEvents() {
           parsed.records.push(rec);
         });
         state.records = parsed.records;
-        state.currentIndex = 0;
+        let selectedIndex = selected ? getFilteredRecords().findIndex(rec => rec.pdfDoc === selected) : -1;
+        if (selected && selectedIndex < 0) {
+          state.filter = 'all';
+          state.tableFilter = 'all';
+          selectedIndex = getFilteredRecords().findIndex(rec => rec.pdfDoc === selected);
+        }
+        state.currentIndex = Math.max(0, selectedIndex);
         renderAll();
         triggerAutoSave();
 
@@ -2566,7 +2599,8 @@ async function initializeSession() {
             state.pdfLoaded = true;
 
             // Re-link each record's pdfDoc pointer
-            const links = state.records.map(rec => findUniqueDocument(rec, restoredDocs));
+            const links = state.records.map(rec => findUniqueDocument(
+              rec.pairingRequired === false && rec.fileName ? { fileName: rec.fileName } : rec, restoredDocs));
             state.records.forEach((rec, idx) => {
               const matchedDoc = links[idx];
               rec.pdfDoc = matchedDoc && links.filter(doc => doc === matchedDoc).length === 1 ? matchedDoc : null;

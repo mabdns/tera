@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import * as XLSX from 'xlsx';
-import { evaluateRecord, calculateSimilarity, normalizeDateToStandard } from './validation.js';
+import { evaluateRecord, calculateSimilarity, normalizeDateToStandard, confirmedBookField, reviewSignature } from './validation.js';
 import { parseSpreadsheet } from './excelHelper.js';
 
 const mainSource = await readFile(new URL('./main.js', import.meta.url), 'utf8');
@@ -81,7 +81,7 @@ function setupMain(options = {}) {
         this.onload({ target: { result: file.buffer } });
       }
     },
-    evaluateRecord, calculateSimilarity, normalizeDateToStandard, parseSpreadsheet,
+    evaluateRecord, calculateSimilarity, normalizeDateToStandard, confirmedBookField, reviewSignature, parseSpreadsheet,
     checkLocalAIService: async () => ({ available: false, reason: 'test: no network' }),
     recognizeMultiPageAkta: async (doc, _progress, mode) => {
       calls.ocr.push(doc.id);
@@ -572,6 +572,48 @@ for (const order of ['PDF then Excel', 'Excel then PDF']) {
       }
     });
   }
+}
+
+for (const scenario of ['unique', 'duplicate rows', 'different date', 'unconfirmed date']) {
+  test(`Excel import preserves Model A.1 work when matching an archive filename alias: ${scenario}`, async () => {
+    const doc = makeDoc(0, null, { fileName: '1 (1983).pdf' });
+    const h = setupMain({ docs: [doc] });
+    await h.uploadPDF();
+    const scan = h.api.state.records[0];
+    scan.fieldMapping = { profileId: 'model-a1', documentKey: 'confirmed-pdf', fields:
+      Object.fromEntries(keys.map(key => [key, { page: 1, x: .1, y: .1, w: .1, h: .1, confirmed: true }])) };
+    const book = { ...fields, noAkta: '309/46/VII/83', tglAkad: '26-07-1983' };
+    scan.fieldReviews = {};
+    for (const key of keys) {
+      h.api.recordManualChange(scan, 'book', key, book[key]);
+      scan.fieldReviews[key] = reviewSignature(scan.fieldMapping, key, book[key]);
+    }
+    if (scenario === 'unconfirmed date') delete scan.fieldReviews.tglAkad;
+    const row = { ...book, noAkta: '309/46/VII/1983', fileName: '1.pdf' };
+    if (scenario === 'different date') row.tglAkad = '25-07-1983';
+    const excel = [{ ...fields, fileName: 'missing.pdf' }, row];
+    if (scenario === 'duplicate rows') excel.push(row);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      h.uploadExcel(excel);
+      const record = h.api.state.records[h.api.state.currentIndex];
+      assert.equal(record.pdfDoc, doc, 'Selection follows the actual loaded scan');
+      assert.deepEqual(plain(record.book), book);
+      assert.deepEqual(plain(record.fieldReviews), plain(scan.fieldReviews));
+      assert.equal(h.api.state.records.filter(rec => rec.pdfDoc === doc).length, 1);
+      if (scenario === 'unique') {
+        assert.equal(record.pairingRequired, false);
+        assert.equal(record.fileName, doc.fileName);
+        assertIndependent(record, row, row);
+        const evaluation = h.api.evaluateVerification(record);
+        assert.equal(evaluation.isClean, true);
+        assert.equal(evaluation.evaluations[0].normalization, 'akta-year-format');
+      } else {
+        assert.equal(record.pairingRequired, true);
+        assert.equal(h.api.evaluateVerification(record).isClean, false);
+      }
+    }
+  });
 }
 
 test('Excel replacement preserves unmatched manual scan work rather than discarding it', async () => {

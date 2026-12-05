@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { calculateSimilarity, evaluateRecord, normalizeDateToStandard, reviewSignature } from './validation.js';
+import { calculateSimilarity, evaluateRecord, normalizeDateToStandard, reviewSignature, compareAktaYearFormat } from './validation.js';
 
 const complete = {
   noAkta: '17/002/I/2020',
@@ -279,4 +279,17 @@ test('Model A.1 compares only confirmed readings from the same value and mapped 
   region.x = .3;
   fieldMapping.documentKey = 'pdf-b';
   assert.equal(status(), 'review');
+});
+
+test('a confirmed four-digit year resolves only the year component of an akta number', () => {
+  const left = '309/46/VII/83';
+  const right = '309/46/VII/1983';
+  assert.equal(compareAktaYearFormat(left, right, '26-07-1983'), 'match');
+  assert.equal(compareAktaYearFormat(right, left, '1983-07-26'), 'match');
+  for (const date of ['', '26-07-83', '26-07-2083', '31-02-1983']) {
+    assert.equal(compareAktaYearFormat(left, right, date), 'review');
+  }
+  for (const other of ['310/46/VII/1983', '309/46/VI/1983', '309/46/VII/1984', '309/46/VII/82']) {
+    assert.equal(compareAktaYearFormat(left, other, '26-07-1983'), null);
+  }
 });
