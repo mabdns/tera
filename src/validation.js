@@ -316,31 +316,7 @@ function ambiguousRomanMonth(left, right) {
     && a[2].toUpperCase() !== b[2].toUpperCase();
 }
 
-export function reviewSignature(mapping, key, value) {
-  const region = mapping?.fields?.[key];
-  if (!region?.confirmed || !value || !mapping.documentKey) return null;
-  return JSON.stringify([mapping.documentKey, mapping.profileId, region.page, region.x, region.y, region.w, region.h, value]);
-}
-
-export function confirmedBookField(record, key, value) {
-  const signature = reviewSignature(record.fieldMapping, key, value);
-  return !!signature && record.fieldReviews?.[key] === signature && record.bookSources?.[key] === 'manual';
-}
-
-// Preserve the number string. Only a confirmed Masehi date from the book can resolve the century.
-export function compareAktaYearFormat(bookNumber, excelNumber, bookDate) {
-  const pattern = /^(\d+\/\d+\/(?:I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII)\/)(\d{2}|\d{4})$/i;
-  const left = pattern.exec(bookNumber);
-  const right = pattern.exec(excelNumber);
-  if (!left || !right || left[1].toUpperCase() !== right[1].toUpperCase() ||
-    left[2].length === right[2].length || left[2].slice(-2) !== right[2].slice(-2)) return null;
-  const fullYear = left[2].length === 4 ? left[2] : right[2];
-  const explicitYear = /^(?:\d{4}[-/.]|.*[-/.]\d{4}$)/.test(bookDate);
-  return explicitYear && isValidComparisonDate(bookDate) && normalizeDateToStandard(bookDate).endsWith('-' + fullYear)
-    ? 'match' : 'review';
-}
-
-export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = true, record) {
+export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = true) {
   const fields = [
     { key: 'noAkta', label: 'Nomor Akta Nikah', category: 'Identitas Akta' },
     { key: 'tglAkad', label: 'Tanggal Akad Nikah', category: 'Identitas Akta' },
@@ -353,9 +329,6 @@ export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = t
   let totalWarnings = 0;
   let matchesCount = 0;
 
-  const handwritten = record?.fieldMapping?.profileId === 'model-a1';
-  const bookDate = String(bookData?.tglAkad ?? '').trim();
-  const confirmedDate = handwritten && confirmedBookField(record, 'tglAkad', bookDate) ? bookDate : '';
   for (const field of fields) {
     const bookVal = (bookData?.[field.key] ?? '').toString().trim();
     const entryVal = (entryData?.[field.key] ?? '').toString().trim();
@@ -367,13 +340,7 @@ export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = t
     let severity;
     let normalization = null;
 
-    const yearFormat = handwritten && field.key === 'noAkta' ? compareAktaYearFormat(bookVal, entryVal, confirmedDate) : null;
-    if (handwritten && !confirmedBookField(record, field.key, bookVal)) {
-      status = 'review';
-      message = 'Konfirmasi bacaan pada potongan scan.';
-      severity = 'warning';
-      totalWarnings++;
-    } else if (!isSpreadsheetLoaded) {
+    if (!isSpreadsheetLoaded) {
       status = 'pending';
       message = 'Menunggu spreadsheet untuk perbandingan';
       severity = 'warning';
@@ -397,12 +364,7 @@ export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = t
       severity = 'danger';
       diff = computeCharDiff(bookVal, entryVal);
       totalErrors++;
-    } else if (yearFormat === 'review') {
-      status = 'review';
-      message = 'Periksa tahun lengkap pada tanggal akad untuk membandingkan format tahun nomor akta.';
-      severity = 'warning';
-      totalWarnings++;
-    } else if (field.key === 'noAkta' && !handwritten && ambiguousRomanMonth(bookVal, entryVal)) {
+    } else if (field.key === 'noAkta' && ambiguousRomanMonth(bookVal, entryVal)) {
       status = 'review';
       message = 'Periksa scan: huruf Romawi I dan angka 1 pada bagian bulan belum dapat dibedakan. Belum dihitung cocok.';
       severity = 'warning';
@@ -410,7 +372,6 @@ export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = t
       totalWarnings++;
     } else {
       diff = computeCharDiff(bookVal, entryVal);
-      if (yearFormat === 'match') normalization = 'akta-year-format';
       const isName = field.key === 'namaSuami' || field.key === 'namaIstri';
       if (isName && bookVal.toLowerCase() !== entryVal.toLowerCase()
         && sameAcademicTitleFormatting(bookVal, entryVal)) normalization = 'academic-title-format';
@@ -422,9 +383,7 @@ export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = t
       // Similarity is rounded for display; only actual equality establishes a match.
       if (isEqual) {
         status = 'match';
-        message = normalization === 'akta-year-format'
-          ? 'Nomor akta sesuai setelah menyamakan format tahun berdasarkan tanggal akad dari buku.'
-          : normalization === 'academic-title-format'
+        message = normalization
           ? 'Nama dan gelar sama setelah normalisasi titik, koma, dan spasi pada gelar. Teks asli tetap ditampilkan.'
           : 'Data cocok 100%';
         severity = 'success';

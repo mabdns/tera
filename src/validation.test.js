@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { calculateSimilarity, evaluateRecord, normalizeDateToStandard, reviewSignature, compareAktaYearFormat } from './validation.js';
+import { calculateSimilarity, evaluateRecord, normalizeDateToStandard } from './validation.js';
 
 const complete = {
   noAkta: '17/002/I/2020',
@@ -258,38 +258,4 @@ test('public date normalization retains its existing permissive output', () => {
   assert.equal(normalizeDateToStandard('2020-02-31'), '31-02-2020');
   assert.equal(normalizeDateToStandard('not a date'), 'notadate');
   assert.equal(normalizeDateToStandard('2/1/20'), '02-01-2020');
-});
-
-test('Model A.1 compares only confirmed readings from the same value and mapped area', () => {
-  const key = 'namaIstri';
-  const region = { page: 1, x: .3, y: .6, w: .2, h: .03, confirmed: true };
-  const fieldMapping = { documentKey: 'pdf-a', profileId: 'model-a1', fields: { [key]: region } };
-  const record = { fieldMapping, bookSources: { [key]: 'ocr' }, fieldReviews: {} };
-  const entry = { ...complete, [key]: 'NAMA BERBEDA' };
-  const status = (book = complete) => evaluateRecord(book, entry, true, record).evaluations.find(f => f.key === key).status;
-  assert.equal(status(), 'review');
-  assert.equal(evaluateRecord(complete, complete, true, record).matchesCount, 0);
-  record.fieldReviews[key] = reviewSignature(fieldMapping, key, complete[key]);
-  assert.equal(status(), 'review');
-  record.bookSources[key] = 'manual';
-  assert.equal(status(), 'mismatch');
-  assert.equal(status({ ...complete, [key]: 'BACAAN BARU' }), 'review');
-  region.x += .01;
-  assert.equal(status(), 'review');
-  region.x = .3;
-  fieldMapping.documentKey = 'pdf-b';
-  assert.equal(status(), 'review');
-});
-
-test('a confirmed four-digit year resolves only the year component of an akta number', () => {
-  const left = '309/46/VII/83';
-  const right = '309/46/VII/1983';
-  assert.equal(compareAktaYearFormat(left, right, '26-07-1983'), 'match');
-  assert.equal(compareAktaYearFormat(right, left, '1983-07-26'), 'match');
-  for (const date of ['', '26-07-83', '26-07-2083', '31-02-1983']) {
-    assert.equal(compareAktaYearFormat(left, right, date), 'review');
-  }
-  for (const other of ['310/46/VII/1983', '309/46/VI/1983', '309/46/VII/1984', '309/46/VII/82']) {
-    assert.equal(compareAktaYearFormat(left, other, '26-07-1983'), null);
-  }
 });

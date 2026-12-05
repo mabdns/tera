@@ -400,7 +400,7 @@ test('table styling keeps two-axis scrolling, sticky headings and an emerald sel
   assert.match(cssSource, /\.proofread-doc-table tbody tr\.row-active[^{]*\{[^}]*outline:\s*2px solid var\(--primary-500\)/s);
 });
 
-test('restored table renders eight columns, escapes values and counts pending OCR as awaiting review without Excel', () => {
+test('restored table renders eight columns, escapes values and counts pending OCR as issues without Excel', () => {
   const { api, element } = setupMain({ tab: 'table' });
   assert.equal(api.initialProofreadTab, 'table');
   const record = makeRecord(makeDoc({ ...fields, ...metadata }));
@@ -413,8 +413,7 @@ test('restored table renders eight columns, escapes values and counts pending OC
   assert.deepEqual(headings, ['No', 'Berkas Scan', 'No. Akta Nikah', 'Tgl Akad', 'Pengantin Pria', 'Pengantin Wanita', 'Status', 'Aksi']);
   assert.ok(html.includes('Belum Diperiksa'));
   const text = html.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
-  assert.match(text, /Ada Selisih \/ Typo\s*\(0\)/);
-  assert.match(text, /Perlu pemeriksaan\s*\(1\)/);
+  assert.match(text, /Ada Selisih \/ Typo\s*\(1\)/);
   assert.match(text, /Valid \/ Cocok\s*\(0\)/);
   assert.ok(html.includes('Termasuk hasil OCR yang belum diperiksa'));
   assert.ok(!html.includes('<img'));
@@ -422,9 +421,8 @@ test('restored table renders eight columns, escapes values and counts pending OC
   assert.equal(element('table-tab-badge').innerText, 1);
   assert.equal(record.statusVerifikasi, 'Belum Diperiksa');
   api.updateStats();
-  assert.equal(element('stat-errors').innerText, 0);
-  assert.equal(element('count-issues').innerText, 0);
-  assert.equal(element('count-review').innerText, 1);
+  assert.equal(element('stat-errors').innerText, 1);
+  assert.equal(element('count-issues').innerText, 1);
   api.state.filter = 'clean';
   api.renderProofreadingTable();
   assert.ok(!element('proofread-content').innerHTML.includes('class="doc-table-row'));
@@ -460,7 +458,7 @@ test('filtered table row selection synchronizes PDF, navigation, active row and 
   records[0].book = { ...fields };
   records[0].entry = { ...fields };
   assert.equal(api.approveRecord(records[0]), true);
-  api.state.filter = 'review';
+  api.state.filter = 'issues';
   const activeRows = new Set();
   const rows = [1, 2].map(index => {
     const row = element(`row-${index}`);
@@ -510,7 +508,7 @@ test('table and global filters share the same selected record and search scope',
   assert.equal(api.approveRecord(records[0]), true);
   api.state.currentIndex = 1;
   vm.runInContext('renderDocumentViewer = () => {};', context);
-  api.setRecordFilter('review');
+  api.setRecordFilter('issues');
   assert.equal(api.getFilteredRecords()[api.state.currentIndex], records[1]);
   api.renderProofreadingTable();
   assert.ok(!element('proofread-content').innerHTML.includes('data-record-index="0"'));
@@ -536,7 +534,7 @@ test('lazy PDF rendering uses selected record identity after filtering, and igno
   assert.equal(api.approveRecord(hidden), true);
   api.state.pdfLoaded = true;
   api.state.pdfDocuments = [chosen.pdfDoc, hidden.pdfDoc];
-  api.state.filter = 'review';
+  api.state.filter = 'issues';
   const renderedIndices = [];
   context.renderPDFDocPage = index => {
     renderedIndices.push(index);
@@ -567,12 +565,12 @@ test('PDF dropdown maps full record indices into filtered selection, clearing fi
   records[0].book = { ...fields };
   records[0].entry = { ...fields };
   assert.equal(api.approveRecord(records[0]), true);
-  api.state.filter = 'review';
+  api.state.filter = 'issues';
   api.setupEvents();
   const choose = index => element('select-pdf-document').handlers.change({ target: { value: String(index) } });
   choose(2);
   assert.equal(api.state.currentIndex, 1);
-  assert.equal(api.state.filter, 'review');
+  assert.equal(api.state.filter, 'issues');
   assert.equal(api.getFilteredRecords()[api.state.currentIndex], records[2]);
   api.state.searchQuery = '3.pdf';
   element('input-search').value = '3.pdf';
