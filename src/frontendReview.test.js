@@ -486,6 +486,10 @@ test('table compares Scan/Excel values without mutating either side and keeps sc
   const scroll = { scrollTop: 250, scrollLeft: 135 };
   element('proofread-content').matches['.proofread-table-container'] = [scroll];
   api.renderProofreadingTable();
+  scroll.scrollTop = 250;
+  scroll.scrollLeft = 135;
+  element('proofread-content').matches['.proofread-table-container'] = [scroll];
+  api.renderProofreadingTable();
   const text = element('proofread-content').innerHTML.replace(/<[^>]*>/g, '');
   assert.match(text, /Scan:\s*ALI bin UMAR/);
   assert.match(text, /Excel:\s*MANUAL EXCEL/);

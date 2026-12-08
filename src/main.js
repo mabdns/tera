@@ -880,13 +880,25 @@ function renderProofreadingInspector() {
 // ============================================================
 // Proofreading Mode 1: Table View (Rekap Kolom & Baris)
 // ============================================================
+let renderedTableScope = null;
+let tableScrollPosition = null;
+
+function rememberTableScroll(container) {
+  const table = container.querySelector('.proofread-table-container');
+  if (table && renderedTableScope) {
+    tableScrollPosition = {
+      ...renderedTableScope, top: table.scrollTop, left: table.scrollLeft
+    };
+  }
+}
+
 function renderProofreadingTable() {
   const container = document.getElementById('proofread-content');
   if (!container) return;
 
-  const existingScrollContainer = container.querySelector('.proofread-table-container');
-  const savedScrollTop = existingScrollContainer ? existingScrollContainer.scrollTop : 0;
-  const savedScrollLeft = existingScrollContainer ? existingScrollContainer.scrollLeft : 0;
+  rememberTableScroll(container);
+  const sameScope = tableScrollPosition?.records === state.records &&
+    tableScrollPosition.filter === state.filter && tableScrollPosition.query === state.searchQuery;
 
   if (state.records.length === 0) {
     container.innerHTML = `
@@ -1115,8 +1127,10 @@ function renderProofreadingTable() {
   // Restore scroll position after table render
   const newScrollContainer = container.querySelector('.proofread-table-container');
   if (newScrollContainer) {
-    newScrollContainer.scrollTop = savedScrollTop;
-    newScrollContainer.scrollLeft = savedScrollLeft;
+    newScrollContainer.scrollTop = sameScope ? tableScrollPosition.top : 0;
+    newScrollContainer.scrollLeft = sameScope ? tableScrollPosition.left : 0;
+    renderedTableScope = { records: state.records, filter: state.filter, query: state.searchQuery };
+    rememberTableScroll(container);
   }
 
   refreshIcons();
@@ -1127,6 +1141,7 @@ function renderProofreadingTable() {
 // ============================================================
 function renderProofreadingDetail() {
   const container = document.getElementById('proofread-content');
+  rememberTableScroll(container);
   const filtered = getFilteredRecords();
 
   if (filtered.length === 0 || state.records.length === 0) {
