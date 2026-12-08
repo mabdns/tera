@@ -259,3 +259,14 @@ test('public date normalization retains its existing permissive output', () => {
   assert.equal(normalizeDateToStandard('not a date'), 'notadate');
   assert.equal(normalizeDateToStandard('2/1/20'), '02-01-2020');
 });
+
+test('OCR punctuation differences need scan review while missing title letters remain a difference', () => {
+  const entry = { ...complete, namaSuami: 'ACH. TAUFAN' };
+  const book = { ...complete, namaSuami: 'ACH TAUFAN' };
+  const ocr = { bookSources: { namaSuami: 'ocr' } };
+  const compare = (left, right, sources) => evaluateRecord(left, right, true, sources).evaluations.find(f => f.key === 'namaSuami');
+  assert.equal(compare(book, entry, ocr).status, 'review');
+  assert.equal(compare(book, entry, { bookSources: { namaSuami: 'manual' } }).status, 'typo');
+  assert.equal(compare({ ...book, namaSuami: 'DENI SISWANTORO, S' },
+    { ...entry, namaSuami: 'DENI SISWANTORO, SS' }, ocr).status, 'typo');
+});

@@ -395,9 +395,11 @@ export function evaluateRecord(bookData, entryData = {}, isSpreadsheetLoaded = t
         if (!normalization) diff = [{ type: 'same', text: entryVal }];
         matchesCount++;
       } else if (isName && bookSources?.[field.key] === 'ocr' &&
-        bookVal.replace(/\s/g, '').toUpperCase() === entryVal.replace(/\s/g, '').toUpperCase()) {
+        bookVal.replace(/[\s.,]/g, '').toUpperCase() === entryVal.replace(/[\s.,]/g, '').toUpperCase()) {
         status = 'review';
-        message = 'Periksa spasi nama pada scan. OCR dapat menggabungkan atau memisahkan kata.';
+        message = /[.,]/.test(bookVal + entryVal)
+          ? 'Periksa spasi dan tanda baca nama pada scan.'
+          : 'Periksa spasi nama pada scan. OCR dapat menggabungkan atau memisahkan kata.';
         severity = 'warning';
         totalWarnings++;
       } else if (isName && similarity >= 75) {

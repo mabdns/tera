@@ -430,12 +430,16 @@ def extract_layout_document(images, engine, extract_number, extract_date,
                 # Whole-page detection can lose small header/name glyphs. A
                 # bounded column retry retains detail without reading Excel or
                 # falling through to a parent's name when item 1 is absent.
-                if not value or (not right and not data["tglAkad"] and not date_value):
+                uncertain_name = "low_ocr_confidence" in detail.get("warnings", [])
+                if not value or uncertain_name or (not right and not data["tglAkad"]):
                     try:
                         detailed_rows = reader.read_detailed_column(right)
                         if detailed_rows:
                             retry_value, retry_detail = name_from_rows(detailed_rows, role, clean_name, valid_name)
-                            if not value and retry_value:
+                            if retry_value and (not value or (
+                                uncertain_name and retry_detail.get("confidence", 0) >= .85
+                                and retry_detail.get("confidence", 0) > detail.get("confidence", 0)
+                            )):
                                 retry_detail["previousReading"] = {"text": value, "details": detail}
                                 retry_detail["source"] = "local-detailed-column"
                                 retry_detail["status"] = "review"

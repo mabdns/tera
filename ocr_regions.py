@@ -319,11 +319,22 @@ def refine_spouse_names(image, response, clean_name, valid_name):
         cleaned = clean_form_dots(crop)
         # Require repeated readings at different raster sizes rather than picking
         # the highest confidence (which can still confidently confuse I and T).
-        for index, scale in enumerate((0.75, 1.0, 1.5)):
+        for index, scale in enumerate((1.0, 1.5)):
             variant = cv2.resize(cleaned, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
             ok, png = cv2.imencode(".png", variant)
             if ok:
                 regions.append({"id": f"{field}_{index}", "kind": "name",
+                                "image": "data:image/png;base64," + base64.b64encode(png).decode("ascii")})
+        quads = np.asarray(quads, np.float32)
+        center = quads.mean(axis=(0, 1))
+        extended = center + (quads - center) * np.array([1.0, 1.18], np.float32)
+        originals = (crop, line_crop(image, extended))
+        for index, original in enumerate(originals):
+            if original is None:
+                continue
+            ok, png = cv2.imencode(".png", original)
+            if ok:
+                regions.append({"id": f"{field}_original{index}", "kind": "name",
                                 "image": "data:image/png;base64," + base64.b64encode(png).decode("ascii")})
     if not regions:
         return
@@ -345,7 +356,8 @@ def refine_spouse_names(image, response, clean_name, valid_name):
         value = clean_name(raw)
         if value and valid_name(value):
             readings[region_id.rsplit("_", 1)[0]].append({
-                "text": value, "rawText": raw, "confidence": result.get("confidence", 0) / 100})
+                "text": value, "rawText": raw, "confidence": result.get("confidence", 0) / 100,
+                "original": "_original" in region_id})
     for field, candidates in readings.items():
         if not candidates:
             continue
@@ -356,6 +368,15 @@ def refine_spouse_names(image, response, clean_name, valid_name):
         voted_key, count = votes.most_common(1)[0]
         value = Counter(candidate["text"] for candidate in candidates
                         if letter_key(candidate["text"]) == voted_key).most_common(1)[0][0]
+        originals = [candidate for candidate in candidates if candidate.get("original")]
+        original_votes = Counter(letter_key(candidate["text"]) for candidate in originals
+                                 if candidate["confidence"] >= .5)
+        original_key, original_count = original_votes.most_common(1)[0] if original_votes else ("", 0)
+        if original_count >= 2 and letter_key(value) != original_key:
+            detail["alternativeText"] = value
+            value = next(candidate["text"] for candidate in originals if letter_key(candidate["text"]) == original_key)
+            voted_key, count = original_key, original_count
+            detail.setdefault("warnings", []).append("original_crop_agreement")
         if count < 2:
             detail["status"] = "review"
             detail.setdefault("warnings", []).append("region_readings_disagree")
@@ -383,8 +404,8 @@ def refine_spouse_names(image, response, clean_name, valid_name):
             value = shared[0]["text"]
             selected = [candidate for candidate in shared if candidate["text"] == value]
         raw = selected[0]["rawText"]
-        # A bounded, dot-cleaned line is the new reading, not a dictionary correction.
-        # Preserve the earlier model output as evidence when engines disagree.
+        # Keep both the original and cleaned raster readings as evidence.
+        # Preserve the earlier model output when engines disagree.
         warnings = ["verify_name_against_scan", "form_dots_removed_check_punctuation"]
         if cross_engine_agreement:
             warnings.append("cross_engine_candidate_agreement_check_alternatives")
@@ -401,4 +422,6 @@ def refine_spouse_names(image, response, clean_name, valid_name):
         }
         if cross_engine_agreement:
             response["fieldDetails"][field]["alternativeText"] = consensus_value
+        elif detail.get("alternativeText"):
+            response["fieldDetails"][field]["alternativeText"] = detail["alternativeText"]
     response["requiresReview"] = True

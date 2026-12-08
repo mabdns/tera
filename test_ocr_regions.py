@@ -243,7 +243,7 @@ class HeaderDateRegionTests(unittest.TestCase):
 class SpouseNameRegionTests(unittest.TestCase):
     def test_strong_primary_letters_are_retained_when_other_engine_disagrees(self):
         self.response['fieldDetails']['namaSuami']['confidence'] = 0.95
-        self.refine([self.reading(i, 'BUDI BARU') for i in range(3)])
+        self.refine([self.reading(i, 'BUDI BARU') for i in (0, 1, "original0")])
         self.assertEqual(self.response['data']['namaSuami'], 'BUDI LAMA')
         detail = self.response['fieldDetails']['namaSuami']
         self.assertEqual(detail['alternativeText'], 'BUDI BARU')
@@ -253,7 +253,7 @@ class SpouseNameRegionTests(unittest.TestCase):
     def test_votes_agree_on_letters_despite_title_spacing_and_dots(self):
         self.refine([self.reading(0, 'BUDI BARU A. Md'),
                      self.reading(1, 'BUDI BARU A MD'),
-                     self.reading(2, 'BUDI BARU A ND')])
+                     self.reading("original0", 'BUDI BARU A ND')])
         self.assertEqual(self.response['data']['namaSuami'], 'BUDI BARU A. MD')
         self.assertEqual(len(self.response['fieldDetails']['namaSuami']['regionReadings']), 3)
 
@@ -285,16 +285,16 @@ class SpouseNameRegionTests(unittest.TestCase):
             regions.refine_spouse_names(self.image, self.response, clean_name, valid_name)
         return recognize
 
-    def test_builds_three_local_png_sizes_for_each_review_field(self):
+    def test_builds_two_clean_and_two_original_crops_within_batch_limit(self):
         recognize = self.refine()
         recognize.assert_called_once()
         requested = recognize.call_args.args[0]
         self.assertEqual([item["id"] for item in requested],
                          [f"{field}_{i}" for field in ("namaSuami", "namaIstri")
-                          for i in range(3)])
-        for offset in (0, 3):
+                          for i in (0, 1, "original0", "original1")])
+        for offset in (0, 4):
             sizes = []
-            for item in requested[offset:offset + 3]:
+            for item in requested[offset:offset + 2]:
                 self.assertEqual(item["kind"], "name")
                 prefix, payload = item["image"].split(",", 1)
                 self.assertEqual(prefix, "data:image/png;base64")
@@ -303,15 +303,24 @@ class SpouseNameRegionTests(unittest.TestCase):
                 self.assertIsNotNone(decoded)
                 self.assertLess(decoded.min(), 128)
                 sizes.append(decoded.shape)
-            base_height, base_width = sizes[1]
-            self.assertEqual(sizes[0], (round(base_height * 0.75), round(base_width * 0.75)))
-            self.assertEqual(sizes[2], (round(base_height * 1.5), round(base_width * 1.5)))
+            base_height, base_width = sizes[0]
+            self.assertEqual(sizes[1], (round(base_height * 1.5), round(base_width * 1.5)))
+
+    def test_original_image_can_confirm_primary_letters_against_cleaning_errors(self):
+        self.response["data"]["namaSuami"] = "BUDI BARU"
+        readings = [self.reading(0, "BUDI BARI"), self.reading(1, "BUDI BARI"),
+                    self.reading("original0", "BUDI BARU", 73), self.reading("original1", "BUDI BARU", 71)]
+        self.refine(readings)
+        self.assertEqual(self.response["data"]["namaSuami"], "BUDI BARU")
+        detail = self.response["fieldDetails"]["namaSuami"]
+        self.assertIn("original_crop_agreement", detail["warnings"])
+        self.assertEqual(detail["alternativeText"], "BUDI BARI")
 
     def test_two_exact_clean_votes_replace_original_and_preserve_all_evidence(self):
         previous = deepcopy(self.response["fieldDetails"]["namaSuami"])
         wife = deepcopy(self.response["fieldDetails"]["namaIstri"])
         self.refine([self.reading(0, "  Budi   Baru  ", 96),
-                     self.reading(1, "BUDI BARU", 84), self.reading(2, "BUDI BARI", 99)])
+                     self.reading(1, "BUDI BARU", 84), self.reading("original0", "BUDI BARI", 99)])
         self.assertEqual(self.response["data"]["namaSuami"], "BUDI BARU")
         detail = self.response["fieldDetails"]["namaSuami"]
         self.assertEqual(detail["rawText"], "  Budi   Baru  ")
@@ -363,7 +372,7 @@ class SpouseNameRegionTests(unittest.TestCase):
     def test_shared_primary_and_region_reading_beats_correlated_wrong_majority(self):
         self.response["data"]["namaSuami"] = "BUDI.SANTOSO"
         self.refine([self.reading(0, "BUDT SANTOSO"), self.reading(1, "BUDT SANTOSO"),
-                     self.reading(2, "BUDI SANTOSO", 80)])
+                     self.reading("original0", "BUDI SANTOSO", 80)])
         self.assertEqual(self.response["data"]["namaSuami"], "BUDI SANTOSO")
         detail = self.response["fieldDetails"]["namaSuami"]
         self.assertEqual(detail["alternativeText"], "BUDT SANTOSO")
@@ -387,7 +396,7 @@ class SpouseNameRegionTests(unittest.TestCase):
                          {"namaSuami": "BUDI LAMA", "namaIstri": "SITI LAMA"})
         self.setUp()
         self.refine([self.reading(0, "SITI BARU", field="namaIstri"),
-                     self.reading(2, "SITI BARU", field="namaIstri")])
+                     self.reading("original0", "SITI BARU", field="namaIstri")])
         self.assertEqual(self.response["data"]["namaIstri"], "SITI BARU")
         self.assertEqual(self.response["data"]["namaSuami"], "BUDI LAMA")
 
@@ -407,7 +416,7 @@ class SpouseNameRegionTests(unittest.TestCase):
         recognize = self.refine([self.reading(0, "SITI BARU", field="namaIstri"),
                                  self.reading(1, "SITI BARU", field="namaIstri")])
         self.assertEqual([item["id"] for item in recognize.call_args.args[0]],
-                         [f"namaSuami_{i}" for i in range(3)])
+                         [f"namaSuami_{i}" for i in (0, 1, "original0", "original1")])
         self.assertEqual(self.response["data"]["namaIstri"], "SITI LAMA")
         self.assertEqual(self.response["fieldDetails"]["namaIstri"], before)
 
@@ -416,7 +425,7 @@ class SpouseNameRegionTests(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 self.setUp()
                 self.refine([self.reading(0), self.reading(1, invalid),
-                             self.reading(2, invalid)])
+                             self.reading("original0", invalid)])
                 self.assertEqual(self.response["data"]["namaSuami"], "BUDI LAMA")
                 self.assertEqual(len(self.response["fieldDetails"]["namaSuami"]
                                      ["regionReadings"]), 1)
